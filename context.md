@@ -54,9 +54,9 @@ Esta fase ha concluido con éxito y se han realizado un total de 3 auditorías s
   * Estado actual: Completado. Modelos Campus, Building, Floor y Space implementados según la abstracción IndoorGML.
   * Comentario técnico: La estructura de Campus -> Building -> Floor -> Space es adecuada para representar recintos y plantas, aunque todavía es necesario formalizar mejor el concepto de Portal, conexión vertical y topología de accesibilidad para acercarse más a un modelo IndoorGML completo.
 
-* Inclusión de ID inmutable en los modelos necesarios y compartidos por PostGIS, grafos y vistas
-  * Estado actual: Completado. UUID/IDs inmutables asignados para garantizar trazabilidad consistente entre GIS y grafos.
-  * Comentario técnico: En la implementación actual se aprecia el uso de external_id como identificador estable y de trazabilidad, pero aún no aparece un UUID global inmutable en todos los modelos. Se recomienda consolidar este punto para que los objetos GIS, los grafos y las vistas compartan una identidad estable y no dependan solo del identificador local de la base de datos.
+* Identidad de las entidades espaciales compartida por PostGIS, grafos y vistas
+  * Estado actual: Completado mediante las claves primarias de Django.
+  * Comentario técnico: las PK de Django identifican entidades persistidas; proposal_id solo relaciona espacios y conexiones dentro de una importación.
 
 * Inclusión del patrón de diseño Composite para la jerarquía de modelos
   * Estado actual: Completado. Estructura jerárquica de campus (Campus -> Building -> Floor -> Space) modelada con Composite.

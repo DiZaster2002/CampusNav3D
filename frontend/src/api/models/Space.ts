@@ -15,10 +15,6 @@ export type Space = {
     };
     properties?: {
         /**
-         * ID del espacio en planos externos
-         */
-        external_id?: string | null;
-        /**
          * Ej: Aula 1.1, Despacho 202
          */
         name?: string;

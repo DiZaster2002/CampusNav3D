@@ -34,7 +34,7 @@ class SpaceAdmin(admin.GISModelAdmin):
     """Panel de administración para las celdas de espacio (IndoorGML CellSpace)."""
     list_display = ('name', 'space_type', 'floor')
     list_filter = ('space_type', 'floor__building', 'floor')
-    search_fields = ('name', 'external_id')
+    search_fields = ('name',)
 
 @admin.register(NavigationEdge)
 class NavigationEdgeAdmin(admin.GISModelAdmin):

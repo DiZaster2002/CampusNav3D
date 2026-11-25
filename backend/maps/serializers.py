@@ -32,7 +32,7 @@ class CampusSerializer(GeoFeatureModelSerializer):
     class Meta:
         model = Campus
         geo_field = 'geometry'  # Indica cuál es el campo geométrico espacial
-        fields = ('id', 'external_id', 'name', 'slug', 'created_at')
+        fields = ('id', 'name', 'slug', 'created_at')
 
 
 class BuildingSerializer(GeoFeatureModelSerializer):
@@ -42,7 +42,7 @@ class BuildingSerializer(GeoFeatureModelSerializer):
     class Meta:
         model = Building
         geo_field = 'geometry'
-        fields = ('id', 'external_id', 'name', 'code', 'campus')
+        fields = ('id', 'name', 'code', 'campus')
 
 
 class FloorSerializer(GeoFeatureModelSerializer):
@@ -52,7 +52,7 @@ class FloorSerializer(GeoFeatureModelSerializer):
     class Meta:
         model = Floor
         geo_field = 'geometry'
-        fields = ('id', 'external_id', 'level', 'name', 'altitude', 'building')
+        fields = ('id', 'level', 'name', 'altitude', 'building')
 
 
 class SpaceSerializer(GeoFeatureModelSerializer):
@@ -62,7 +62,7 @@ class SpaceSerializer(GeoFeatureModelSerializer):
     class Meta:
         model = Space
         geo_field = 'geometry'
-        fields = ('id', 'external_id', 'name', 'space_type', 'floor')
+        fields = ('id', 'name', 'space_type', 'floor')
 
 class NavigationEdgeSerializer(GeoFeatureModelSerializer):
     """Serializa las conexiones del grafo al estándar GeoJSON."""

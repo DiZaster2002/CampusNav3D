@@ -44,7 +44,6 @@ class GraphBuilder:
                 space.id,
                 name=space.name,
                 space_type=space.space_type,
-                external_id=space.external_id,
                 floor_id=space.floor_id,
                 building_id=space.floor.building_id,
                 building_code=space.floor.building.code,

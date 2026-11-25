@@ -976,11 +976,6 @@ components:
         properties:
           type: object
           properties:
-            external_id:
-              type: string
-              nullable: true
-              description: ID del edificio en planos externos
-              maxLength: 100
             name:
               type: string
               maxLength: 100
@@ -1049,11 +1044,6 @@ components:
         properties:
           type: object
           properties:
-            external_id:
-              type: string
-              nullable: true
-              description: ID del campus en planos externos
-              maxLength: 100
             name:
               type: string
               maxLength: 100
@@ -1124,11 +1114,6 @@ components:
         properties:
           type: object
           properties:
-            external_id:
-              type: string
-              nullable: true
-              description: ID de la planta en planos externos
-              maxLength: 100
             level:
               type: integer
               maximum: 2147483647
@@ -1271,11 +1256,6 @@ components:
         properties:
           type: object
           properties:
-            external_id:
-              type: string
-              nullable: true
-              description: ID del edificio en planos externos
-              maxLength: 100
             name:
               type: string
               maxLength: 100
@@ -1335,11 +1315,6 @@ components:
         properties:
           type: object
           properties:
-            external_id:
-              type: string
-              nullable: true
-              description: ID del campus en planos externos
-              maxLength: 100
             name:
               type: string
               maxLength: 100
@@ -1401,11 +1376,6 @@ components:
         properties:
           type: object
           properties:
-            external_id:
-              type: string
-              nullable: true
-              description: ID de la planta en planos externos
-              maxLength: 100
             level:
               type: integer
               maximum: 2147483647
@@ -1522,11 +1492,6 @@ components:
         properties:
           type: object
           properties:
-            external_id:
-              type: string
-              nullable: true
-              description: ID del espacio en planos externos
-              maxLength: 100
             name:
               type: string
               description: 'Ej: Aula 1.1, Despacho 202'
@@ -1599,11 +1564,6 @@ components:
         properties:
           type: object
           properties:
-            external_id:
-              type: string
-              nullable: true
-              description: ID del espacio en planos externos
-              maxLength: 100
             name:
               type: string
               description: 'Ej: Aula 1.1, Despacho 202'

@@ -95,7 +95,6 @@ class Space(models.Model, SpatialComponent):
     ]
 
     floor = models.ForeignKey(Floor, on_delete=models.CASCADE, related_name='spaces')
-    external_id = models.CharField(max_length=100, blank=True, null=True, help_text="ID del espacio en planos externos")
     name = models.CharField(max_length=100, help_text="Ej: Aula 1.1, Despacho 202")
     space_type = models.CharField(max_length=20, choices=SPACE_TYPES, default='ROOM')
 
@@ -107,7 +106,7 @@ class Space(models.Model, SpatialComponent):
         return True
 
     def __str__(self):
-        return f"[{self.space_type}] {self.name} - ({self.floor.building.code}) - ({self.external_id})"
+        return f"[{self.space_type}] {self.name} - ({self.floor.building.code})"
 
 
 class NavigationEdge(models.Model):
