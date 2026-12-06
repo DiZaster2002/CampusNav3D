@@ -97,6 +97,9 @@ class Space(models.Model, SpatialComponent):
     floor = models.ForeignKey(Floor, on_delete=models.CASCADE, related_name='spaces')
     name = models.CharField(max_length=100, help_text="Ej: Aula 1.1, Despacho 202")
     space_type = models.CharField(max_length=20, choices=SPACE_TYPES, default='ROOM')
+    metadata = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
     # Geometría: Polígono cerrado que representa el área útil interna de la celda
     geometry = models.PolygonField(srid=0, help_text="Geometría en píxeles del plano de su planta")

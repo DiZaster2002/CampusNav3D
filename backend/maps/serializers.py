@@ -51,7 +51,8 @@ class CampusSerializer(LocalFrameSerializer):
 
     class Meta:
         model = Campus
-        fields = ('id', 'name', 'slug', 'created_at', 'geometry', 'coordinate_system')
+        fields = ('id', 'name', 'institution', 'slug', 'created_at', 'updated_at', 'geometry', 'coordinate_system')
+        read_only_fields = ('created_at', 'updated_at')
 
 
 class BuildingSerializer(LocalFrameSerializer):
@@ -60,7 +61,8 @@ class BuildingSerializer(LocalFrameSerializer):
 
     class Meta:
         model = Building
-        fields = ('id', 'name', 'code', 'campus', 'geometry', 'coordinate_system')
+        fields = ('id', 'name', 'code', 'campus', 'created_at', 'updated_at', 'metadata', 'geometry', 'coordinate_system')
+        read_only_fields = ('created_at', 'updated_at')
 
 
 class FloorSerializer(LocalFrameSerializer):
@@ -69,7 +71,8 @@ class FloorSerializer(LocalFrameSerializer):
 
     class Meta:
         model = Floor
-        fields = ('id', 'level', 'name', 'building', 'geometry', 'coordinate_system')
+        fields = ('id', 'level', 'name', 'building', 'created_at', 'updated_at', 'geometry', 'coordinate_system')
+        read_only_fields = ('created_at', 'updated_at')
 
 
 class SpaceSerializer(LocalFrameSerializer):
@@ -78,7 +81,8 @@ class SpaceSerializer(LocalFrameSerializer):
 
     class Meta:
         model = Space
-        fields = ('id', 'name', 'space_type', 'floor', 'geometry', 'coordinate_system')
+        fields = ('id', 'name', 'space_type', 'floor', 'metadata', 'created_at', 'updated_at', 'geometry', 'coordinate_system')
+        read_only_fields = ('created_at', 'updated_at')
 
 class NavigationEdgeSerializer(LocalFrameSerializer):
     """Serializa las conexiones del grafo en el contrato espacial local."""
