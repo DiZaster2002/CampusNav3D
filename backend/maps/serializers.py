@@ -1,10 +1,9 @@
 import hashlib
 import os
-from rest_framework_gis.serializers import GeoFeatureModelSerializer
 from rest_framework import serializers
 from django.contrib.contenttypes.models import ContentType
 from django.conf import settings
-from .models import Campus, Building, Floor, Space, NavigationEdge, SpatialPlan
+from .models import Campus, Building, Floor, Space, NavigationEdge, Portal, VConn, SpatialPlan
 from .geometry_utils import CustomGeometryField
 
 # Extensiones y tipos MIME autorizados para planos espaciales
@@ -24,52 +23,120 @@ ALLOWED_MIME_TYPES = [
 MAX_FILE_SIZE = getattr(settings, 'FILE_UPLOAD_MAX_MEMORY_SIZE', 10 * 1024 * 1024)
 
 
-########## SERIALIZADORES GEOJSON ##########
-class CampusSerializer(GeoFeatureModelSerializer):
-    """Serializa objetos Campus al estándar GeoJSON."""
+########## SERIALIZADORES ESPACIALES LOCALES (PIXEL) ##########
+class LocalFrameSerializer(serializers.ModelSerializer):
+    coordinate_system = serializers.SerializerMethodField()
+
+    def get_coordinate_system(self, obj):
+        if isinstance(obj, Campus):
+            frame = f'campus:{obj.pk}'
+        elif isinstance(obj, Building):
+            frame = f'campus:{obj.campus_id}'
+        elif isinstance(obj, Floor):
+            frame = f'floor:{obj.pk}'
+        elif isinstance(obj, Space):
+            frame = f'floor:{obj.floor_id}'
+        elif isinstance(obj, NavigationEdge):
+            frame = f'floor:{obj.source_space.floor_id}'
+        elif isinstance(obj, Portal):
+            frame = f'floor:{obj.floor_id}'
+        else:
+            frame = f'floor:{obj.space.floor_id}'
+        return {'srid': 0, 'unit': 'px', 'origin': 'top_left', 'x_axis': 'right', 'y_axis': 'down', 'frame_id': frame}
+
+
+class CampusSerializer(LocalFrameSerializer):
+    """Serializa Campus con coordenadas locales en píxeles."""
     geometry = CustomGeometryField()
 
     class Meta:
         model = Campus
-        geo_field = 'geometry'  # Indica cuál es el campo geométrico espacial
-        fields = ('id', 'external_id', 'name', 'slug', 'created_at')
+        fields = ('id', 'name', 'slug', 'created_at', 'geometry', 'coordinate_system')
 
 
-class BuildingSerializer(GeoFeatureModelSerializer):
-    """Serializa objetos Building al estándar GeoJSON."""
+class BuildingSerializer(LocalFrameSerializer):
+    """Serializa Building en el contrato espacial local."""
     geometry = CustomGeometryField()
 
     class Meta:
         model = Building
-        geo_field = 'geometry'
-        fields = ('id', 'external_id', 'name', 'code', 'campus')
+        fields = ('id', 'name', 'code', 'campus', 'geometry', 'coordinate_system')
 
 
-class FloorSerializer(GeoFeatureModelSerializer):
-    """Serializa objetos Floor al estándar GeoJSON."""
+class FloorSerializer(LocalFrameSerializer):
+    """Serializa Floor en el contrato espacial local."""
     geometry = CustomGeometryField()
 
     class Meta:
         model = Floor
-        geo_field = 'geometry'
-        fields = ('id', 'external_id', 'level', 'name', 'altitude', 'building')
+        fields = ('id', 'level', 'name', 'building', 'geometry', 'coordinate_system')
 
 
-class SpaceSerializer(GeoFeatureModelSerializer):
-    """Serializa las celdas IndoorGML al estándar GeoJSON."""
+class SpaceSerializer(LocalFrameSerializer):
+    """Serializa las celdas IndoorGML en el contrato espacial local."""
     geometry = CustomGeometryField()
 
     class Meta:
         model = Space
-        geo_field = 'geometry'
-        fields = ('id', 'external_id', 'name', 'space_type', 'floor')
+        fields = ('id', 'name', 'space_type', 'floor', 'geometry', 'coordinate_system')
 
-class NavigationEdgeSerializer(GeoFeatureModelSerializer):
-    """Serializa las conexiones del grafo al estándar GeoJSON."""
+class NavigationEdgeSerializer(LocalFrameSerializer):
+    """Serializa las conexiones del grafo en el contrato espacial local."""
+    geometry = CustomGeometryField()
     class Meta:
         model = NavigationEdge
-        geo_field = 'geometry'
-        fields = ('id', 'name', 'source_space', 'target_space', 'is_accessible')
+        fields = ('id', 'name', 'source_space', 'target_space', 'is_accessible', 'geometry', 'coordinate_system')
+
+    def validate(self, attrs):
+        source = attrs.get('source_space', getattr(self.instance, 'source_space', None))
+        target = attrs.get('target_space', getattr(self.instance, 'target_space', None))
+        if source and target and source.floor_id != target.floor_id:
+            raise serializers.ValidationError('NavigationEdge solo conecta espacios del mismo plano; use VConn entre plantas.')
+        return attrs
+
+
+class PortalSerializer(LocalFrameSerializer):
+    geometry = CustomGeometryField()
+    class Meta:
+        model = Portal
+        fields = '__all__'
+        read_only_fields = ('created_at', 'updated_at')
+
+    def validate(self, attrs):
+        instance = self.instance
+        floor = attrs.get('floor', getattr(instance, 'floor', None))
+        a = attrs.get('space_a', getattr(instance, 'space_a', None))
+        b = attrs.get('space_b', getattr(instance, 'space_b', None))
+        if floor and a and b and (a.floor_id != floor.pk or b.floor_id != floor.pk or a.pk == b.pk):
+            raise serializers.ValidationError('Portal requiere dos espacios distintos de su misma planta.')
+        point = attrs.get('geometry', getattr(instance, 'geometry', None))
+        if point and a and b and (not point.intersects(a.geometry) or not point.intersects(b.geometry)):
+            raise serializers.ValidationError({'geometry': 'El punto debe tocar ambos espacios conectados.'})
+        return attrs
+
+
+class VConnSerializer(LocalFrameSerializer):
+    geometry = CustomGeometryField()
+    class Meta:
+        model = VConn
+        fields = '__all__'
+        read_only_fields = ('created_at', 'updated_at')
+
+    def validate(self, attrs):
+        current = self.instance
+        next_vconn = attrs.get('vconn_next', getattr(current, 'vconn_next', None))
+        space = attrs.get('space', getattr(current, 'space', None))
+        group_id = attrs.get('group_id', getattr(current, 'group_id', None))
+        kind = attrs.get('type', getattr(current, 'type', None))
+        if next_vconn and space:
+            if current and next_vconn.vconn_next_id != current.pk:
+                raise serializers.ValidationError({'vconn_next': 'La referencia debe ser recíproca.'})
+            if next_vconn.space.floor_id == space.floor_id or next_vconn.group_id != group_id or next_vconn.type != kind:
+                raise serializers.ValidationError('El par debe compartir grupo/tipo y conectar plantas distintas.')
+        point = attrs.get('geometry', getattr(current, 'geometry', None))
+        if point and space and not point.intersects(space.geometry):
+            raise serializers.ValidationError({'geometry': 'El punto debe estar dentro de su espacio asociado.'})
+        return attrs
 
 
 ########### SERIALIZADORES PIPELINE ##########

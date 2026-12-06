@@ -15,10 +15,6 @@ export type PatchedFloor = {
     };
     properties?: {
         /**
-         * ID de la planta en planos externos
-         */
-        external_id?: string | null;
-        /**
          * Número de planta (0=Baja, 1=Primera, -1=Sótano)
          */
         level?: number;

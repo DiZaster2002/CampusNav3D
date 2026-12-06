@@ -14,10 +14,6 @@ export type Building = {
         coordinates?: Array<Array<Array<number>>>;
     };
     properties?: {
-        /**
-         * ID del edificio en planos externos
-         */
-        external_id?: string | null;
         name?: string;
         /**
          * Código identificador del edificio (ej: EPS-I)

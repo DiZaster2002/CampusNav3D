@@ -2,7 +2,7 @@ from abc import ABC, abstractmethod
 
 from django.utils.text import slugify
 
-from .geometry_utils import ensure_valid_wgs84_geometry
+from .geometry_utils import ensure_valid_pixel_geometry
 from .models import Building, Campus, Floor, NavigationEdge, Space
 
 
@@ -15,25 +15,21 @@ class SpatialImportStep(ABC):
 
 
 class CampusImportStep(SpatialImportStep):
-    """Responsable exclusivo de crear o recuperar un Campus."""
+    """Responsable exclusivo de crear un Campus desde el manifiesto."""
 
     def process(self, payload, context):
         campus_data = payload['campus']
-        campus, created = Campus.objects.get_or_create(
+        campus = Campus.objects.create(
             slug=slugify(campus_data['name']),
-            external_id=campus_data['external_id'],
-            defaults={
-                'name': campus_data['name'],
-                'geometry': ensure_valid_wgs84_geometry(campus_data['geometry'], 'campus geometry'),
-            },
+            name=campus_data['name'],
+            geometry=ensure_valid_pixel_geometry(campus_data['geometry'], 'campus geometry'),
         )
         context['campus'] = campus
-        context['campus_created'] = created
         return campus
 
 
 class BuildingImportStep(SpatialImportStep):
-    """Responsable exclusivo de crear o recuperar un Building."""
+    """Responsable exclusivo de crear un Building desde el manifiesto."""
 
     def process(self, payload, context):
         campus = context.get('campus')
@@ -41,22 +37,18 @@ class BuildingImportStep(SpatialImportStep):
             raise ValueError('Campus is required before importing a building.')
 
         building_data = payload['building']
-        building, created = Building.objects.get_or_create(
+        building = Building.objects.create(
             code=building_data['code'],
-            external_id=building_data['external_id'],
-            defaults={
-                'name': building_data['name'],
-                'campus': campus,
-                'geometry': ensure_valid_wgs84_geometry(building_data['geometry'], 'building geometry'),
-            },
+            name=building_data['name'],
+            campus=campus,
+            geometry=ensure_valid_pixel_geometry(building_data['geometry'], 'building geometry'),
         )
         context['building'] = building
-        context['building_created'] = created
         return building
 
 
 class FloorImportStep(SpatialImportStep):
-    """Responsable exclusivo de crear o recuperar una Floor."""
+    """Responsable exclusivo de crear una Floor desde el manifiesto."""
 
     def process(self, payload, context):
         building = context.get('building')
@@ -64,23 +56,18 @@ class FloorImportStep(SpatialImportStep):
             raise ValueError('Building is required before importing a floor.')
 
         floor_data = payload['floor']
-        floor, created = Floor.objects.get_or_create(
+        floor = Floor.objects.create(
             building=building,
             level=floor_data['level'],
-            external_id=floor_data['external_id'],
-            defaults={
-                'name': floor_data['name'],
-                'altitude': floor_data['altitude'],
-                'geometry': ensure_valid_wgs84_geometry(floor_data['geometry'], 'floor geometry'),
-            },
+            name=floor_data['name'],
+            geometry=ensure_valid_pixel_geometry(floor_data['geometry'], 'floor geometry'),
         )
         context['floor'] = floor
-        context['floor_created'] = created
         return floor
 
 
 class SpaceImportStep(SpatialImportStep):
-    """Responsable exclusivo de crear o recuperar espacios del mapa."""
+    """Responsable exclusivo de crear espacios desde el manifiesto."""
 
     def process(self, payload, context):
         floor = context.get('floor')
@@ -89,17 +76,19 @@ class SpaceImportStep(SpatialImportStep):
 
         spaces_map = {}
         for space_data in payload.get('spaces', []):
-            space, created = Space.objects.get_or_create(
+            proposal_id = space_data['proposal_id']
+            if not proposal_id:
+                raise ValueError('Every imported space must have a non-empty proposal_id.')
+            if proposal_id in spaces_map:
+                raise ValueError(f'Duplicate proposal_id for imported space: {proposal_id}')
+
+            space = Space.objects.create(
                 floor=floor,
-                external_id=space_data['external_id'],
-                defaults={
-                    'name': space_data['name'],
-                    'space_type': space_data['space_type'],
-                    'geometry': ensure_valid_wgs84_geometry(space_data['geometry'], 'space geometry'),
-                },
+                name=space_data['name'],
+                space_type=space_data['space_type'],
+                geometry=ensure_valid_pixel_geometry(space_data['geometry'], 'space geometry'),
             )
-            spaces_map[space.external_id] = space
-            context.setdefault('space_creations', {})[space.external_id] = created
+            spaces_map[proposal_id] = space
 
         context['spaces'] = spaces_map
         return spaces_map
@@ -115,8 +104,8 @@ class NavigationEdgeImportStep(SpatialImportStep):
 
         edges = []
         for edge_data in payload.get('edges', []):
-            source = spaces_map.get(edge_data['source_external_id'])
-            target = spaces_map.get(edge_data['target_external_id'])
+            source = spaces_map.get(edge_data['source_proposal_id'])
+            target = spaces_map.get(edge_data['target_proposal_id'])
 
             if not source or not target:
                 continue
@@ -126,7 +115,7 @@ class NavigationEdgeImportStep(SpatialImportStep):
                 target_space=target,
                 defaults={
                     'name': edge_data['name'],
-                    'geometry': ensure_valid_wgs84_geometry(edge_data['geometry'], 'edge geometry'),
+                    'geometry': ensure_valid_pixel_geometry(edge_data['geometry'], 'edge geometry'),
                     'is_accessible': True,
                 },
             )

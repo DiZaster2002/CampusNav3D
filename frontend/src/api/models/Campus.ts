@@ -14,10 +14,6 @@ export type Campus = {
         coordinates?: Array<Array<Array<number>>>;
     };
     properties?: {
-        /**
-         * ID del campus en planos externos
-         */
-        external_id?: string | null;
         name?: string;
         slug?: string;
         readonly created_at?: string;

@@ -1,7 +1,7 @@
 import networkx as nx
 from typing import Optional
-from django.contrib.gis.db.models.functions import Distance
-from .models import Space, NavigationEdge
+from django.db.models import F
+from .models import Space, NavigationEdge, Portal, VConn
 
 
 class GraphBuilder:
@@ -44,11 +44,11 @@ class GraphBuilder:
                 space.id,
                 name=space.name,
                 space_type=space.space_type,
-                external_id=space.external_id,
                 floor_id=space.floor_id,
                 building_id=space.floor.building_id,
                 building_code=space.floor.building.code,
-                coordinates=(centroid.x, centroid.y)
+                coordinates=(centroid.x, centroid.y),
+                node_type='space'
             )
 
         # 3. Filtrado base de conexiones (Aristas)
@@ -77,5 +77,50 @@ class GraphBuilder:
                 is_accessible=edge.is_accessible,
                 geometry_wkt=edge.geometry.wkt if edge.geometry else None
             )
+
+        # Un Portal representa un acceso físico entre dos espacios del mismo marco.
+        portals = Portal.objects.select_related('space_a', 'space_b').filter(
+            space_a_id__in=valid_space_ids,
+            space_b_id__in=valid_space_ids,
+            validation_status='APPROVED',
+        )
+        for portal in portals:
+            weight = (portal.space_a.geometry.centroid.distance(portal.geometry) +
+                      portal.geometry.distance(portal.space_b.geometry.centroid))
+            for source_id, target_id in (
+                (portal.space_a_id, portal.space_b_id),
+                (portal.space_b_id, portal.space_a_id),
+            ):
+                graph.add_edge(
+                    source_id, target_id, portal_id=portal.id, weight=weight,
+                    is_accessible=True, connection_type=portal.type,
+                    coordinates=(portal.geometry.x, portal.geometry.y),
+                    geometry_wkt=portal.geometry.wkt,
+                )
+
+        # Cada VConn es un extremo local; el cambio entre plantas cuesta cero.
+        if floor_id is None:
+            vconns = VConn.objects.select_related('space', 'space__floor', 'vconn_next').filter(
+                validation_status='APPROVED',
+                vconn_next__isnull=False,
+                vconn_next__vconn_next_id=F('pk'),
+                vconn_next__group_id=F('group_id'),
+                vconn_next__type=F('type'),
+            ).exclude(space__floor_id=F('vconn_next__space__floor_id'))
+            if building_id:
+                vconns = vconns.filter(space__floor__building_id=building_id)
+            for vconn in vconns:
+                node = ('vconn', vconn.pk)
+                graph.add_node(node, node_type='vconn', group_id=str(vconn.group_id),
+                               floor_id=vconn.space.floor_id, coordinates=(vconn.geometry.x, vconn.geometry.y))
+                accessible = vconn.type != VConn.VConnType.STAIRS
+                if vconn.space_id in graph:
+                    local_distance = vconn.space.geometry.centroid.distance(vconn.geometry)
+                    graph.add_edge(vconn.space_id, node, weight=local_distance, is_accessible=accessible,
+                                   connection='vertical_access', group_id=str(vconn.group_id))
+                    graph.add_edge(node, vconn.space_id, weight=local_distance, is_accessible=accessible,
+                                   connection='vertical_access', group_id=str(vconn.group_id))
+                graph.add_edge(node, ('vconn', vconn.vconn_next_id), weight=0.0, is_accessible=accessible,
+                               connection='vertical_transition', group_id=str(vconn.group_id))
 
         return graph

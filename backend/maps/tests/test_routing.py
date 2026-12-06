@@ -1,9 +1,10 @@
 from django.test import TestCase
 from django.urls import reverse
-from django.contrib.gis.geos import Polygon, LineString
+from django.contrib.gis.geos import Polygon, LineString, Point
 from rest_framework import status
 
-from maps.models import Campus, Building, Floor, Space, NavigationEdge
+from maps.models import Campus, Building, Floor, Space, NavigationEdge, Portal, VConn
+from uuid import uuid4
 from .base import AuthenticatedAPITestCase
 from maps.graph_builder import GraphBuilder
 from maps.routing_strategies import FastestPathStrategy, AccessiblePathStrategy
@@ -92,7 +93,7 @@ class RoutingModuleTestCase(AuthenticatedAPITestCase):
 
         self.assertEqual(result['path'], [self.s1.id, self.s2.id, self.s4.id])
         self.assertNotIn('error', result)
-        self.assertGreater(result['total_distance'], 0.0)
+        self.assertGreater(result['route_score'], 0.0)
 
     def test_accessible_path_strategy_avoids_inaccessible_edges(self):
         """Verifica que la estrategia accesible evite escaleras y use la rampa (S1 -> S3 -> S4)."""
@@ -112,7 +113,7 @@ class RoutingModuleTestCase(AuthenticatedAPITestCase):
         result = strategy.calculate_route(graph, self.s1.id, self.s1.id)
 
         self.assertEqual(result['path'], [self.s1.id])
-        self.assertEqual(result['total_distance'], 0.0)
+        self.assertEqual(result['route_score'], 0.0)
 
     def test_unreachable_node_returns_error_response(self):
         """[CASO LÍMITE] Verifica la respuesta adecuada cuando no hay camino conexo hacia el destino."""
@@ -149,5 +150,55 @@ class RoutingModuleTestCase(AuthenticatedAPITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertIn('path', response.data)
-        self.assertIn('total_distance', response.data)
+        self.assertIn('route_score', response.data)
         self.assertEqual(response.data['path'], [self.s1.id, self.s3.id, self.s4.id])
+
+    def test_reciprocal_vconn_crosses_floors_without_route_score(self):
+        floor2 = Floor.objects.create(
+            building=self.building, level=1, name='Planta Primera',
+            geometry=Polygon(((10, 10), (10, 90), (90, 90), (90, 10), (10, 10)))
+        )
+        destination = Space.objects.create(
+            floor=floor2, name='Destino superior', space_type='ROOM',
+            geometry=Polygon(((10, 10), (10, 20), (20, 20), (20, 10), (10, 10)))
+        )
+        group_id = uuid4()
+        lower = VConn.objects.create(
+            group_id=group_id, type=VConn.VConnType.LIFT, space=self.s4,
+            geometry=Point(33, 14, srid=0), validation_status='APPROVED'
+        )
+        upper = VConn.objects.create(
+            group_id=group_id, type=VConn.VConnType.LIFT, space=destination,
+            geometry=Point(13, 14, srid=0), vconn_next=lower, validation_status='APPROVED'
+        )
+        lower.vconn_next = upper
+        lower.save(update_fields=['vconn_next'])
+
+        result = NavigationFacade.get_route(self.s4.id, destination.id)
+
+        self.assertAlmostEqual(result['route_score'], 2 * (5 ** 0.5), places=4)
+        self.assertEqual(result['route_score_unit'], 'px')
+        self.assertEqual(result['path'], [self.s4.id, ('vconn', lower.id), ('vconn', upper.id), destination.id])
+
+    def test_route_steps_include_portal_used_between_spaces(self):
+        portal = Portal.objects.create(
+            floor=self.floor,
+            type=Portal.PortalType.DOOR,
+            geometry=Point(20, 15, srid=0),
+            space_a=self.s1,
+            space_b=self.s2,
+            validation_status='APPROVED',
+        )
+
+        result = NavigationFacade.get_route(
+            self.s1.id, self.s2.id, preference='fastest', building_id=self.building.id
+        )
+
+        self.assertEqual(result['path'], [self.s1.id, self.s2.id])
+        self.assertEqual(result['portal_ids'], [portal.id])
+        self.assertEqual(
+            [step['type'] for step in result['route_steps']],
+            ['space', 'portal', 'space'],
+        )
+        self.assertEqual(result['route_steps'][1]['from_space_id'], self.s1.id)
+        self.assertEqual(result['route_steps'][1]['to_space_id'], self.s2.id)

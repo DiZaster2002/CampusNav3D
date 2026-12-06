@@ -52,12 +52,12 @@ class Command(BaseCommand):
                 campus = context['campus']
                 building = context['building']
                 floor = context['floor']
-                self.stdout.write(f" -> Campus: {campus.name} [{'Creado' if context['campus_created'] else 'Ya existía'}]")
-                self.stdout.write(f"   -> Edificio: {building.name} [{'Creado' if context['building_created'] else 'Ya existía'}]")
-                self.stdout.write(f"     -> Planta: {floor.name} (Nivel {floor.level}) [{'Creado' if context['floor_created'] else 'Ya existía'}]")
+                self.stdout.write(f" -> Campus: {campus.name} (ID {campus.pk})")
+                self.stdout.write(f"   -> Edificio: {building.name} (ID {building.pk})")
+                self.stdout.write(f"     -> Planta: {floor.name} (Nivel {floor.level}, ID {floor.pk})")
 
                 for space in context['spaces'].values():
-                    self.stdout.write(f"       -> Espacio Celda: {space.name} ({space.external_id})")
+                    self.stdout.write(f"       -> Espacio Celda: {space.name} (ID {space.pk})")
 
                 for edge, created in context['edges']:
                     self.stdout.write(self.style.SUCCESS(f"         + Grafo Edge Conectado: {edge.source_space.name} -> {edge.target_space.name} [{'Creado' if created else 'Ya existía'}]"))

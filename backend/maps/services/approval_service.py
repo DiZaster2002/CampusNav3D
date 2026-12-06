@@ -3,6 +3,7 @@ from django.shortcuts import get_object_or_404
 from django.contrib.gis.geos import Polygon
 
 from ..models import SpatialPlan, SpatialPlanStatus, Space, Floor
+from ..geometry_utils import ensure_valid_pixel_geometry
 
 
 class ApprovalService:
@@ -32,6 +33,8 @@ class ApprovalService:
 
         created_spaces = []
         target_obj = plan.spatial_object
+        if not isinstance(target_obj, Floor):
+            raise ValueError('La aprobación de espacios requiere un SpatialPlan asociado a una Floor.')
 
         for space_info in spaces_data:
             coords = space_info.get('coordinates', [])
@@ -41,9 +44,9 @@ class ApprovalService:
                     coords.append(coords[0])
 
                 try:
-                    poly = Polygon(coords)
+                    poly = ensure_valid_pixel_geometry(Polygon(coords), 'space geometry')
                     space = Space.objects.create(
-                        floor=target_obj if isinstance(target_obj, Floor) else None,
+                        floor=target_obj,
                         name=space_info.get('name', 'Espacio Detectado'),
                         space_type=space_info.get('type', 'ROOM'),
                         geometry=poly
