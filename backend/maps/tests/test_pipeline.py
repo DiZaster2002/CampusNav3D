@@ -27,31 +27,30 @@ class GeoSpatialPipelineTestCase(AuthenticatedAPITestCase):
         self.sample_data = {
             "campus": {
                 "name": "Campus de Pruebas QA",
-                "geometry": "POLYGON ((-3.702 40.416, -3.704 40.416, -3.704 40.418, -3.702 40.418, -3.702 40.416))"
+                "geometry": "POLYGON ((0 0, 0 200, 200 200, 200 0, 0 0))"
             },
             "building": {
                 "name": "Edificio Gamma",
                 "code": "ED-GAMMA",
-                "geometry": "POLYGON ((-3.7025 40.4165, -3.7035 40.4165, -3.7035 40.4175, -3.7025 40.4175, -3.7025 40.4165))"
+                "geometry": "POLYGON ((10 10, 10 100, 100 100, 100 10, 10 10))"
             },
             "floor": {
                 "level": 1,
                 "name": "Primera Planta",
-                "altitude": 3.5,
-                "geometry": "POLYGON ((-3.7025 40.4165, -3.7035 40.4165, -3.7035 40.4175, -3.7025 40.4175, -3.7025 40.4165))"
+                "geometry": "POLYGON ((10 10, 10 100, 100 100, 100 10, 10 10))"
             },
             "spaces": [
                 {
                     "proposal_id": "TEST-001",
                     "name": "Aula Magna",
                     "space_type": "CLASSROOM",
-                    "geometry": "POLYGON ((-3.7026 40.4166, -3.7029 40.4166, -3.7029 40.4169, -3.7026 40.4169, -3.7026 40.4166))"
+                    "geometry": "POLYGON ((20 20, 20 40, 40 40, 40 20, 20 20))"
                 },
                 {
                     "proposal_id": "TEST-002",
                     "name": "Laboratorio de I+D",
                     "space_type": "LABORATORY",
-                    "geometry": "POLYGON ((-3.7029 40.4166, -3.7034 40.4166, -3.7034 40.4169, -3.7029 40.4169, -3.7029 40.4166))"
+                    "geometry": "POLYGON ((40 20, 40 40, 70 40, 70 20, 40 20))"
                 }
             ],
             "edges": [
@@ -59,7 +58,7 @@ class GeoSpatialPipelineTestCase(AuthenticatedAPITestCase):
                     "name": "Camino Conector",
                     "source_proposal_id": "TEST-001",
                     "target_proposal_id": "TEST-002",
-                    "geometry": "LINESTRING (-3.70275 40.41675, -3.70315 40.41675)"
+                    "geometry": "LINESTRING (30 30, 55 30)"
                 }
             ]
         }
@@ -129,7 +128,7 @@ class GeoSpatialPipelineTestCase(AuthenticatedAPITestCase):
         self.assertEqual(calls, ['campus', 'building'])
 
     def test_api_geojson_output_format(self):
-        """Verifica que los endpoints REST cumplen estrictamente con la especificación RFC 7946 (GeoJSON)."""
+        """Verifica que la API expone geometría JSON local en píxeles."""
         call_command('import_campus', self.test_json_path)
 
         url = reverse('space-list')
@@ -138,12 +137,9 @@ class GeoSpatialPipelineTestCase(AuthenticatedAPITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         
         data = response.json()
-        self.assertEqual(data['type'], 'FeatureCollection')
-        
-        first_feature = data['features'][0]
-        self.assertEqual(first_feature['type'], 'Feature')
-        self.assertEqual(first_feature['geometry']['type'], 'Polygon')
-        self.assertIn('name', first_feature['properties'])
+        self.assertEqual(data[0]['geometry']['type'], 'Polygon')
+        self.assertEqual(data[0]['coordinate_system']['unit'], 'px')
+        self.assertIn('name', data[0])
 
     def test_extractor_rollback_on_corrupted_geometry(self):
         """

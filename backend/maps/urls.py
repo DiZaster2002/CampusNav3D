@@ -7,6 +7,8 @@ from .views import (
     FloorViewSet,
     SpaceViewSet,
     NavigationEdgeViewSet,
+    PortalViewSet,
+    VConnViewSet,
     SpatialPlanUploadView,
     SpatialPlanStatusView,
     SpatialPlanApproveView,
@@ -22,6 +24,8 @@ router.register(r'buildings', BuildingViewSet)
 router.register(r'floors', FloorViewSet)
 router.register(r'spaces', SpaceViewSet)
 router.register(r'edges', NavigationEdgeViewSet)
+router.register(r'portals', PortalViewSet)
+router.register(r'vconns', VConnViewSet)
 
 urlpatterns = [
     path('', include(router.urls)),

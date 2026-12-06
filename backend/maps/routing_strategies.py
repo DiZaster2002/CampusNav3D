@@ -34,12 +34,13 @@ class FastestPathStrategy(RoutingStrategy):
 
         try:
             path_nodes = nx.shortest_path(graph, source=start_node, target=target_node, weight='weight')
-            total_distance = nx.shortest_path_length(graph, source=start_node, target=target_node, weight='weight')
+            route_score = nx.shortest_path_length(graph, source=start_node, target=target_node, weight='weight')
 
             return {
                 "strategy": "fastest",
                 "path": path_nodes,
-                "total_distance": round(total_distance, 4),
+                "route_score": round(route_score, 4),
+                "route_score_unit": "px",
                 "node_count": len(path_nodes),
                 "is_accessible": False
             }
@@ -47,7 +48,8 @@ class FastestPathStrategy(RoutingStrategy):
             return {
                 "strategy": "fastest",
                 "path": [],
-                "total_distance": 0.0,
+                "route_score": 0.0,
+                "route_score_unit": "px",
                 "node_count": 0,
                 "error": "No existe un camino navegable entre los espacios indicados."
             }
@@ -72,12 +74,13 @@ class AccessiblePathStrategy(RoutingStrategy):
 
         try:
             path_nodes = nx.shortest_path(subgraph, source=start_node, target=target_node, weight='weight')
-            total_distance = nx.shortest_path_length(subgraph, source=start_node, target=target_node, weight='weight')
+            route_score = nx.shortest_path_length(subgraph, source=start_node, target=target_node, weight='weight')
 
             return {
                 "strategy": "accessible",
                 "path": path_nodes,
-                "total_distance": round(total_distance, 4),
+                "route_score": round(route_score, 4),
+                "route_score_unit": "px",
                 "node_count": len(path_nodes),
                 "is_accessible": True
             }
@@ -85,7 +88,8 @@ class AccessiblePathStrategy(RoutingStrategy):
             return {
                 "strategy": "accessible",
                 "path": [],
-                "total_distance": 0.0,
+                "route_score": 0.0,
+                "route_score_unit": "px",
                 "node_count": 0,
                 "error": "No existe una ruta accesible adaptada (PMR) entre los puntos seleccionados."
             }

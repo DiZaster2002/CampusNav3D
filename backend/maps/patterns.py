@@ -2,7 +2,7 @@ from abc import ABC, abstractmethod
 
 from django.utils.text import slugify
 
-from .geometry_utils import ensure_valid_wgs84_geometry
+from .geometry_utils import ensure_valid_pixel_geometry
 from .models import Building, Campus, Floor, NavigationEdge, Space
 
 
@@ -22,7 +22,7 @@ class CampusImportStep(SpatialImportStep):
         campus = Campus.objects.create(
             slug=slugify(campus_data['name']),
             name=campus_data['name'],
-            geometry=ensure_valid_wgs84_geometry(campus_data['geometry'], 'campus geometry'),
+            geometry=ensure_valid_pixel_geometry(campus_data['geometry'], 'campus geometry'),
         )
         context['campus'] = campus
         return campus
@@ -41,7 +41,7 @@ class BuildingImportStep(SpatialImportStep):
             code=building_data['code'],
             name=building_data['name'],
             campus=campus,
-            geometry=ensure_valid_wgs84_geometry(building_data['geometry'], 'building geometry'),
+            geometry=ensure_valid_pixel_geometry(building_data['geometry'], 'building geometry'),
         )
         context['building'] = building
         return building
@@ -60,8 +60,7 @@ class FloorImportStep(SpatialImportStep):
             building=building,
             level=floor_data['level'],
             name=floor_data['name'],
-            altitude=floor_data['altitude'],
-            geometry=ensure_valid_wgs84_geometry(floor_data['geometry'], 'floor geometry'),
+            geometry=ensure_valid_pixel_geometry(floor_data['geometry'], 'floor geometry'),
         )
         context['floor'] = floor
         return floor
@@ -87,7 +86,7 @@ class SpaceImportStep(SpatialImportStep):
                 floor=floor,
                 name=space_data['name'],
                 space_type=space_data['space_type'],
-                geometry=ensure_valid_wgs84_geometry(space_data['geometry'], 'space geometry'),
+                geometry=ensure_valid_pixel_geometry(space_data['geometry'], 'space geometry'),
             )
             spaces_map[proposal_id] = space
 
@@ -116,7 +115,7 @@ class NavigationEdgeImportStep(SpatialImportStep):
                 target_space=target,
                 defaults={
                     'name': edge_data['name'],
-                    'geometry': ensure_valid_wgs84_geometry(edge_data['geometry'], 'edge geometry'),
+                    'geometry': ensure_valid_pixel_geometry(edge_data['geometry'], 'edge geometry'),
                     'is_accessible': True,
                 },
             )

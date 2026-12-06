@@ -5,13 +5,17 @@ import { ProtectedRoute } from './ProtectedRoute';
 import { Login } from './Login';
 import { Admin } from './Admin';
 import { CampusMap } from './CampusMap';
-import { CampusesService, PlansService } from './api';
+import { CampusesService, BuildingsService, FloorsService, SpacesService, OpenAPI } from './api';
 
 initApiConfig();
 
 function Home() {
   const [campuses, setCampuses] = useState([]);
-  const [availablePlans, setAvailablePlans] = useState([]); // Lista real de planos devueltos por PostGIS
+  const [allBuildings, setAllBuildings] = useState([]);
+  const [allFloors, setAllFloors] = useState([]);
+  const [allSpaces, setAllSpaces] = useState([]);
+  const [allPortals, setAllPortals] = useState([]);
+  const [allVConns, setAllVConns] = useState([]);
   
   const [selectedCampusId, setSelectedCampusId] = useState('');
   const [selectedBuildingId, setSelectedBuildingId] = useState('');
@@ -27,27 +31,20 @@ function Home() {
   // 1. Cargar Campus y la lista global de Planos desde Django al iniciar
   useEffect(() => {
     Promise.all([
-      CampusesService.campusesList(),
-      PlansService.plansList().catch((err) => {
-        console.warn('No se pudieron obtener planos globales:', err);
-        return [];
-      }),
+      CampusesService.campusesList(), BuildingsService.buildingsList(), FloorsService.floorsList(),
+      SpacesService.spacesList(),
+      fetch(`${OpenAPI.BASE}/api/portals/`).then((response) => response.ok ? response.json() : []),
+      fetch(`${OpenAPI.BASE}/api/vconns/`).then((response) => response.ok ? response.json() : []),
     ])
-      .then(([campusResponse, plansResponse]) => {
+      .then(([campusResponse, buildingResponse, floorResponse, spaceResponse, portalResponse, vconnResponse]) => {
         // Formatear la lista de campus
         const campusList = campusResponse?.features || (Array.isArray(campusResponse) ? campusResponse : []);
         setCampuses(campusList);
-
-        if (campusResponse && campusResponse.type === 'FeatureCollection') {
-          setActiveGeoData(campusResponse);
-        } else if (Array.isArray(campusResponse)) {
-          setActiveGeoData({ type: 'FeatureCollection', features: campusResponse });
-        }
-
-        // Guardar la lista de planos devueltos por PostGIS
-        const planList = plansResponse?.features || (Array.isArray(plansResponse) ? plansResponse : plansResponse?.results || []);
-        console.log('Planos reales encontrados en PostGIS:', planList);
-        setAvailablePlans(planList);
+        setAllBuildings(buildingResponse?.features || buildingResponse?.results || buildingResponse || []);
+        setAllFloors(floorResponse?.features || floorResponse?.results || floorResponse || []);
+        setAllSpaces(spaceResponse?.features || spaceResponse?.results || spaceResponse || []);
+        setAllPortals(portalResponse?.features || portalResponse?.results || portalResponse || []);
+        setAllVConns(vconnResponse?.features || vconnResponse?.results || vconnResponse || []);
 
         setLoading(false);
       })
@@ -69,17 +66,9 @@ function Home() {
 
     // Buscar la geometría del campus seleccionado
     const selectedCampus = campuses.find((c) => String(c.id) === String(campusId));
-    if (selectedCampus) {
-      setActiveGeoData({
-        type: 'FeatureCollection',
-        features: [selectedCampus],
-      });
-    }
-
+    const campusBuildings = allBuildings.filter((building) => String(building.campus) === String(campusId));
+    setActiveGeoData({ features: [selectedCampus, ...campusBuildings].filter(Boolean) });
     // Extraer edificios o asociar los planos filtrados por campus
-    const campusBuildings = selectedCampus?.properties?.buildings || [
-      { id: `b_${campusId}`, name: 'Edificio Principal' },
-    ];
     setBuildings(campusBuildings);
   };
 
@@ -90,18 +79,10 @@ function Home() {
 
     if (!buildingId) return;
 
-    if (availablePlans.length > 0) {
-      // Mapear los planos reales leídos desde PostGIS
-      const realFloors = availablePlans.map((plan, index) => ({
-        id: plan.id || index + 1,
-        name: plan.properties?.name || plan.name || `Planta / Plano ${plan.id || index + 1}`,
-        rawPlanData: plan,
-      }));
-      setFloors(realFloors);
-    } else {
-      setFloors([]);
-      setError('No existen planos de interior registrados en la base de datos para este edificio.');
-    }
+    const buildingFloors = allFloors.filter((floor) => String(floor.building) === String(buildingId));
+    setFloors(buildingFloors.map((floor) => ({ ...floor, rawPlanData: floor })));
+    const selectedBuilding = allBuildings.find((building) => String(building.id) === String(buildingId));
+    setActiveGeoData(selectedBuilding ? { features: [selectedBuilding] } : null);
   };
 
   // 4. Al cambiar de Planta -> Cargar el GeoJSON correspondiente
@@ -117,29 +98,13 @@ function Home() {
 
     if (selectedFloorObj?.rawPlanData) {
       // Cargar la geometría GeoJSON directamente
-      const geojsonPayload = selectedFloorObj.rawPlanData.type === 'Feature'
-        ? { type: 'FeatureCollection', features: [selectedFloorObj.rawPlanData] }
-        : selectedFloorObj.rawPlanData;
-
-      setActiveGeoData(geojsonPayload);
+      const spaces = allSpaces.filter((space) => String(space.floor) === String(floorId));
+      const portals = allPortals.filter((portal) => String(portal.floor) === String(floorId));
+      const vconns = allVConns.filter((vconn) => spaces.some((space) => String(space.id) === String(vconn.space)));
+      setActiveGeoData({ features: [selectedFloorObj.rawPlanData, ...spaces, ...portals, ...vconns] });
       setLoading(false);
     } else {
-      // Consulta a la API usando PlansService
-      const fetchPlan = PlansService.plansRetrieve 
-        ? PlansService.plansRetrieve({ id: floorId })
-        : PlansService.plansList({ id: floorId });
-
-      fetchPlan
-        .then((planData) => {
-          console.log('Plano devuelto por la API:', planData);
-          setActiveGeoData(planData);
-          setLoading(false);
-        })
-        .catch((err) => {
-          console.error('Error al obtener el plano por ID:', err);
-          setError(`No existe el plano con ID ${floorId} en la BBDD.`);
-          setLoading(false);
-        });
+      setLoading(false);
     }
   };
 

@@ -3,14 +3,19 @@ from rest_framework.response import Response
 from rest_framework.parsers import MultiPartParser, FormParser
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated, IsAuthenticatedOrReadOnly
+from rest_framework.decorators import action
+from django.db import transaction
+from uuid import UUID, uuid4
 
-from .models import Campus, Building, Floor, Space, NavigationEdge, SpatialPlan
+from .models import Campus, Building, Floor, Space, NavigationEdge, Portal, VConn, SpatialPlan
 from .serializers import (
     CampusSerializer,
     BuildingSerializer,
     FloorSerializer,
     SpaceSerializer,
     NavigationEdgeSerializer,
+    PortalSerializer,
+    VConnSerializer,
     SpatialPlanUploadSerializer,
     SpatialPlanStatusSerializer,
     SpatialPlanApproveSerializer,
@@ -19,6 +24,7 @@ from .serializers import (
 )
 from .services import PlanService, ApprovalService
 from .navigation_facade import NavigationFacade
+from .geometry_utils import CustomGeometryField
 
 
 ######## VIEWSETS GEOJSON ########
@@ -50,6 +56,78 @@ class NavigationEdgeViewSet(viewsets.ModelViewSet):
     queryset = NavigationEdge.objects.all()
     serializer_class = NavigationEdgeSerializer
     permission_classes = [IsAuthenticatedOrReadOnly]
+
+
+class PortalViewSet(viewsets.ModelViewSet):
+    queryset = Portal.objects.select_related('floor', 'space_a', 'space_b')
+    serializer_class = PortalSerializer
+    permission_classes = [IsAuthenticatedOrReadOnly]
+
+
+class VConnViewSet(viewsets.ModelViewSet):
+    queryset = VConn.objects.select_related('space', 'vconn_next')
+    serializer_class = VConnSerializer
+    permission_classes = [IsAuthenticatedOrReadOnly]
+
+    def create(self, request, *args, **kwargs):
+        return Response({'detail': 'Cree los dos extremos mediante /vconns/create-pair/ para preservar la reciprocidad.'},
+                        status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=False, methods=['post'], url_path='create-pair')
+    def create_pair(self, request):
+        """Atomically create two mutually-referencing endpoints in separate floor frames."""
+        try:
+            kind = request.data['type']
+            if kind not in VConn.VConnType.values:
+                raise ValueError('Tipo de VConn no válido.')
+            endpoints = request.data['endpoints']
+            if len(endpoints) != 2:
+                raise ValueError('Se requieren exactamente dos extremos por pareja.')
+            spaces = [Space.objects.get(pk=item['space']) for item in endpoints]
+            if spaces[0].floor_id == spaces[1].floor_id:
+                raise ValueError('Los extremos deben pertenecer a plantas distintas.')
+            points = [CustomGeometryField().run_validation(item['geometry']) for item in endpoints]
+            if any(not point.intersects(space.geometry) for point, space in zip(points, spaces)):
+                raise ValueError('Cada punto VConn debe estar dentro de su espacio asociado.')
+            if spaces[0].floor.building_id != spaces[1].floor.building_id:
+                raise ValueError('Una conexión vertical debe permanecer dentro del mismo edificio.')
+            group_id = UUID(str(request.data['group_id'])) if request.data.get('group_id') else uuid4()
+            group_records = VConn.objects.filter(group_id=group_id)
+            if group_records.exists():
+                if group_records.exclude(type=kind).exists() or group_records.exclude(space__floor__building_id=spaces[0].floor.building_id).exists():
+                    raise ValueError('El group_id existente pertenece a otro tipo o edificio.')
+                floor_ids = {spaces[0].floor_id, spaces[1].floor_id}
+                if group_records.filter(space__floor_id__in=floor_ids).exists():
+                    raise ValueError('Este grupo ya tiene una pareja conectada a una de esas plantas.')
+            with transaction.atomic():
+                first = VConn.objects.create(group_id=group_id, type=kind, space=spaces[0], geometry=points[0],
+                                             validation_status=request.data.get('validation_status', 'REQUIRES_REVIEW'))
+                second = VConn.objects.create(group_id=group_id, type=kind, space=spaces[1], geometry=points[1],
+                                              vconn_next=first,
+                                              validation_status=request.data.get('validation_status', 'REQUIRES_REVIEW'))
+                first.vconn_next = second
+                first.save(update_fields=['vconn_next', 'updated_at'])
+            return Response(VConnSerializer([first, second], many=True).data, status=status.HTTP_201_CREATED)
+        except (KeyError, ValueError, TypeError, Space.DoesNotExist) as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+
+    def update(self, request, *args, **kwargs):
+        return Response({'detail': 'Los extremos VConn son inmutables; elimine la pareja y vuelva a crearla.'},
+                        status=status.HTTP_405_METHOD_NOT_ALLOWED)
+
+    def partial_update(self, request, *args, **kwargs):
+        return self.update(request, *args, **kwargs)
+
+    def destroy(self, request, *args, **kwargs):
+        endpoint = self.get_object()
+        if not endpoint.vconn_next_id:
+            return Response({'detail': 'No se puede eliminar una VConn sin pareja recíproca.'},
+                            status=status.HTTP_409_CONFLICT)
+        counterpart = endpoint.vconn_next
+        with transaction.atomic():
+            VConn.objects.filter(pk__in=[endpoint.pk, counterpart.pk]).update(vconn_next=None)
+            VConn.objects.filter(pk__in=[endpoint.pk, counterpart.pk]).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 ##### VIEWSETS / APIVIEWS PIPELINE ########

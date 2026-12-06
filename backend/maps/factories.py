@@ -1,5 +1,5 @@
 import json
-from .geometry_utils import ensure_valid_wgs84_geometry
+from .geometry_utils import ensure_valid_pixel_geometry
 
 class SpatialEntityFactory:
     """
@@ -24,7 +24,7 @@ class SpatialEntityFactory:
             geom_data = kwargs['geometry']
             if isinstance(geom_data, dict):
                 geom_data = json.dumps(geom_data)
-            kwargs['geometry'] = ensure_valid_wgs84_geometry(geom_data)
+            kwargs['geometry'] = ensure_valid_pixel_geometry(geom_data)
 
         creator = cls._registry.get(entity_type.lower())
         if not creator:
@@ -72,7 +72,7 @@ class FloorCreator(BaseCreator):
         floor = Floor.objects.create(
             building=kwargs.get('building'),
             level=kwargs.get('level'),
-            name=kwargs.get('name'), altitude=kwargs.get('altitude', 0.0), geometry=kwargs.get('geometry')
+            name=kwargs.get('name'), geometry=kwargs.get('geometry')
         )
         return floor, True
 

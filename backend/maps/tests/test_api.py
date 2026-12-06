@@ -94,29 +94,26 @@ class MapsAPITestCase(AuthenticatedAPITestCase):
         data = response.json()
         features = data['features'] if isinstance(data, dict) and 'features' in data else data
         self.assertEqual(len(features), 1)
-        self.assertEqual(features[0]['properties']['code'], "ED-INF")
+        self.assertEqual(features[0]['code'], "ED-INF")
 
     # -------------------------------------------------------------------------
-    # Pruebas de Cumplimiento GeoJSON (RFC 7946) en Spaces
+    # Contrato espacial local: JSON de geometría con marco y unidad explícitos
     # -------------------------------------------------------------------------
 
     def test_spaces_geojson_format_structure(self):
-        """Verifica que el listado de espacios retorne una FeatureCollection GeoJSON válida."""
+        """Verifica que los espacios indiquen geometría local y su marco pixelar."""
         url = reverse('space-list')
         response = self.client.get(url, format='json')
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         data = response.json()
 
-        self.assertEqual(data.get('type'), 'FeatureCollection')
-        self.assertIn('features', data)
-        self.assertGreaterEqual(len(data['features']), 2)
-
-        first_feature = data['features'][0]
-        self.assertEqual(first_feature.get('type'), 'Feature')
-        self.assertIn('geometry', first_feature)
-        self.assertIn('properties', first_feature)
-        self.assertEqual(first_feature['geometry']['type'], 'Polygon')
+        self.assertGreaterEqual(len(data), 2)
+        first_space = data[0]
+        self.assertEqual(first_space['geometry']['type'], 'Polygon')
+        self.assertEqual(first_space['coordinate_system']['srid'], 0)
+        self.assertEqual(first_space['coordinate_system']['unit'], 'px')
+        self.assertEqual(first_space['coordinate_system']['origin'], 'top_left')
 
     def test_spaces_filtering_by_floor(self):
         """Verifica el filtro de recintos por ID de planta."""
@@ -125,7 +122,7 @@ class MapsAPITestCase(AuthenticatedAPITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         data = response.json()
-        self.assertEqual(len(data['features']), 2)
+        self.assertEqual(len(data), 2)
 
     # -------------------------------------------------------------------------
     # Pruebas de NavigationEdge Endpoints
