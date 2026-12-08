@@ -3,7 +3,7 @@ from abc import ABC, abstractmethod
 from django.utils.text import slugify
 
 from .geometry_utils import ensure_valid_pixel_geometry
-from .models import Building, Campus, Floor, NavigationEdge, Space
+from .models import Building, Campus, Floor, FloorVersion, NavigationEdge, Space
 
 
 class SpatialImportStep(ABC):
@@ -60,9 +60,16 @@ class FloorImportStep(SpatialImportStep):
             building=building,
             level=floor_data['level'],
             name=floor_data['name'],
+        )
+        version = FloorVersion.objects.create(
+            floor=floor,
+            version_number=1,
             geometry=ensure_valid_pixel_geometry(floor_data['geometry'], 'floor geometry'),
         )
+        floor.active_version = version
+        floor.save(update_fields=['active_version'])
         context['floor'] = floor
+        context['floor_version'] = version
         return floor
 
 
@@ -71,6 +78,7 @@ class SpaceImportStep(SpatialImportStep):
 
     def process(self, payload, context):
         floor = context.get('floor')
+        floor_version = context.get('floor_version')
         if floor is None:
             raise ValueError('Floor is required before importing spaces.')
 
@@ -83,7 +91,7 @@ class SpaceImportStep(SpatialImportStep):
                 raise ValueError(f'Duplicate proposal_id for imported space: {proposal_id}')
 
             space = Space.objects.create(
-                floor=floor,
+                floor_version=floor_version,
                 name=space_data['name'],
                 space_type=space_data['space_type'],
                 geometry=ensure_valid_pixel_geometry(space_data['geometry'], 'space geometry'),
@@ -114,6 +122,7 @@ class NavigationEdgeImportStep(SpatialImportStep):
                 source_space=source,
                 target_space=target,
                 defaults={
+                    'floor_version': source.floor_version,
                     'name': edge_data['name'],
                     'geometry': ensure_valid_pixel_geometry(edge_data['geometry'], 'edge geometry'),
                     'is_accessible': True,

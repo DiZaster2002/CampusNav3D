@@ -1,5 +1,5 @@
 from .base import SpatialComponent
-from .structure import Campus, Building, Floor
+from .structure import Campus, Building, Floor, FloorVersion
 from .spatial import SpatialPlanStatus, SpatialPlan, Space, NavigationEdge, Portal, VConn
 
 __all__ = [
@@ -7,6 +7,7 @@ __all__ = [
     'Campus',
     'Building',
     'Floor',
+    'FloorVersion',
     'SpatialPlanStatus',
     'SpatialPlan',
     'Space',

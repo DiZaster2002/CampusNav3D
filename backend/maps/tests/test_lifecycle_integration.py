@@ -6,7 +6,7 @@ from django.contrib.gis.geos import Polygon
 from rest_framework import status
 
 from maps.models import SpatialPlan, SpatialPlanStatus, Space, Floor, Building, Campus
-from maps.tests.base import AuthenticatedAPITestCase
+from maps.tests.base import AuthenticatedAPITestCase, create_floor_with_version
 
 
 class SpatialPlanLifecycleIntegrationTestCase(AuthenticatedAPITestCase):
@@ -29,7 +29,7 @@ class SpatialPlanLifecycleIntegrationTestCase(AuthenticatedAPITestCase):
             code="ED-LIFE",
             geometry=poly
         )
-        cls.floor = Floor.objects.create(
+        cls.floor = create_floor_with_version(
             building=cls.building,
             level=1,
             name="Planta Baja",
@@ -62,6 +62,7 @@ class SpatialPlanLifecycleIntegrationTestCase(AuthenticatedAPITestCase):
 
     def test_full_spatial_plan_lifecycle_approval(self):
         """Flujo feliz completo: Subida -> Celery Eager -> Estado -> Aprobación -> Persistencia GIS."""
+        previous_version_id = self.floor.active_version_id
         # STEP 1: Subida de plano (POST /api/plans/upload/)
         upload_url = reverse('plan-upload')
         upload_payload = {
@@ -96,7 +97,14 @@ class SpatialPlanLifecycleIntegrationTestCase(AuthenticatedAPITestCase):
         # STEP 4: Verificación GIS en Base de Datos
         plan = SpatialPlan.objects.get(id=plan_id)
         self.assertEqual(plan.status, SpatialPlanStatus.APPROVED)
-        self.assertTrue(Space.objects.filter(floor=self.floor, name="Aula 101 Integration").exists())
+        self.floor.refresh_from_db()
+        self.assertNotEqual(self.floor.active_version_id, previous_version_id)
+        self.assertEqual(self.floor.active_version.source_plan_id, plan.id)
+        self.assertTrue(self.floor.versions.filter(pk=previous_version_id).exists())
+        self.assertTrue(Space.objects.filter(
+            floor_version=self.floor.active_version,
+            name="Aula 101 Integration",
+        ).exists())
 
     def test_full_spatial_plan_lifecycle_rejection(self):
         """Flujo alternativo: Subida -> Celery Eager -> Estado -> Rechazo -> Sin cambios en GIS."""
@@ -130,4 +138,4 @@ class SpatialPlanLifecycleIntegrationTestCase(AuthenticatedAPITestCase):
         self.assertIn(rejection_reason, str(plan.error_log))
         
         # Garantizar que no se insertó ninguna entidad en PostGIS tras el rechazo
-        self.assertFalse(Space.objects.filter(floor=self.floor).exists())
+        self.assertFalse(Space.objects.filter(floor_version__floor=self.floor).exists())

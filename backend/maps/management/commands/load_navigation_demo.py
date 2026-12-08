@@ -4,7 +4,7 @@ from django.contrib.gis.geos import Point, Polygon
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from maps.models import Building, Campus, Floor, Portal, Space, SpatialPlanStatus, VConn
+from maps.models import Building, Campus, Floor, FloorVersion, Portal, Space, SpatialPlanStatus, VConn
 from maps.navigation_facade import NavigationFacade
 
 
@@ -66,16 +66,23 @@ class Command(BaseCommand):
                         level=level,
                         defaults={
                             'name': f'Planta {level}',
-                            'geometry': polygon(((0, 0), (0, 400), (400, 400), (400, 0), (0, 0))),
                         },
                     )
+                    version, _ = FloorVersion.objects.update_or_create(
+                        floor=floor,
+                        version_number=1,
+                        defaults={'geometry': polygon(((0, 0), (0, 400), (400, 400), (400, 0), (0, 0)))},
+                    )
+                    if floor.active_version_id != version.id:
+                        floor.active_version = version
+                        floor.save(update_fields=['active_version'])
                     floors.append(floor)
                     counts['floors'] += 1
 
                     rooms = {}
                     for room_name, coordinates in ROOM_SHAPES.items():
                         room, _ = Space.objects.update_or_create(
-                            floor=floor,
+                            floor_version=version,
                             name=room_name,
                             defaults={
                                 'space_type': 'ROOM',
@@ -90,7 +97,7 @@ class Command(BaseCommand):
                         room_a = rooms[room_a_name]
                         room_b = rooms[room_b_name]
                         portal, _ = Portal.objects.update_or_create(
-                            floor=floor,
+                            floor_version=version,
                             space_a=room_a,
                             space_b=room_b,
                             defaults={
@@ -120,6 +127,7 @@ class Command(BaseCommand):
                         group_id=group_id,
                         type=VConn.VConnType.LIFT,
                         space=lower_space,
+                        floor_version=lower_space.floor_version,
                         geometry=Point(125, 125, srid=0),
                         validation_status=SpatialPlanStatus.APPROVED,
                     )
@@ -127,6 +135,7 @@ class Command(BaseCommand):
                         group_id=group_id,
                         type=VConn.VConnType.LIFT,
                         space=upper_space,
+                        floor_version=upper_space.floor_version,
                         geometry=Point(125, 125, srid=0),
                         vconn_next=lower,
                         validation_status=SpatialPlanStatus.APPROVED,
@@ -138,8 +147,8 @@ class Command(BaseCommand):
                     counts['vconns'] += 2
 
         sample_building = Building.objects.get(code='DEMO-C1-B1')
-        sample_start = Space.objects.get(floor__building=sample_building, floor__level=0, name='Aula C')
-        sample_target = Space.objects.get(floor__building=sample_building, floor__level=2, name='Aula B')
+        sample_start = Space.objects.get(floor_version__floor__building=sample_building, floor_version__floor__level=0, name='Aula C')
+        sample_target = Space.objects.get(floor_version__floor__building=sample_building, floor_version__floor__level=2, name='Aula B')
         route = NavigationFacade.get_route(
             sample_start.id,
             sample_target.id,

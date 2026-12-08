@@ -59,7 +59,7 @@ class NavigationEdgeViewSet(viewsets.ModelViewSet):
 
 
 class PortalViewSet(viewsets.ModelViewSet):
-    queryset = Portal.objects.select_related('floor', 'space_a', 'space_b')
+    queryset = Portal.objects.select_related('floor_version__floor', 'space_a', 'space_b')
     serializer_class = PortalSerializer
     permission_classes = [IsAuthenticatedOrReadOnly]
 
@@ -94,15 +94,17 @@ class VConnViewSet(viewsets.ModelViewSet):
             group_id = UUID(str(request.data['group_id'])) if request.data.get('group_id') else uuid4()
             group_records = VConn.objects.filter(group_id=group_id)
             if group_records.exists():
-                if group_records.exclude(type=kind).exists() or group_records.exclude(space__floor__building_id=spaces[0].floor.building_id).exists():
+                if group_records.exclude(type=kind).exists() or group_records.exclude(space__floor_version__floor__building_id=spaces[0].floor.building_id).exists():
                     raise ValueError('El group_id existente pertenece a otro tipo o edificio.')
                 floor_ids = {spaces[0].floor_id, spaces[1].floor_id}
-                if group_records.filter(space__floor_id__in=floor_ids).exists():
+                if group_records.filter(space__floor_version__floor_id__in=floor_ids).exists():
                     raise ValueError('Este grupo ya tiene una pareja conectada a una de esas plantas.')
             with transaction.atomic():
                 first = VConn.objects.create(group_id=group_id, type=kind, space=spaces[0], geometry=points[0],
+                                             floor_version=spaces[0].floor_version,
                                              validation_status=request.data.get('validation_status', 'REQUIRES_REVIEW'))
                 second = VConn.objects.create(group_id=group_id, type=kind, space=spaces[1], geometry=points[1],
+                                              floor_version=spaces[1].floor_version,
                                               vconn_next=first,
                                               validation_status=request.data.get('validation_status', 'REQUIRES_REVIEW'))
                 first.vconn_next = second

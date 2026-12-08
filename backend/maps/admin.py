@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import Campus, Building, Floor, Space, NavigationEdge, Portal, VConn
+from .models import Campus, Building, Floor, FloorVersion, Space, NavigationEdge, Portal, VConn
 
 
 @admin.register(Campus)
@@ -22,17 +22,23 @@ class FloorAdmin(admin.ModelAdmin):
     ordering = ('building', 'level')
 
 
+@admin.register(FloorVersion)
+class FloorVersionAdmin(admin.ModelAdmin):
+    list_display = ('floor', 'version_number', 'source_plan', 'created_at')
+    list_filter = ('floor__building',)
+
+
 @admin.register(Space)
 class SpaceAdmin(admin.ModelAdmin):
     list_display = ('name', 'space_type', 'floor')
-    list_filter = ('space_type', 'floor__building', 'floor')
+    list_filter = ('space_type', 'floor_version__floor__building', 'floor_version__floor')
     search_fields = ('name',)
 
 
 @admin.register(NavigationEdge)
 class NavigationEdgeAdmin(admin.ModelAdmin):
     list_display = ('id', 'name', 'source_space', 'target_space', 'is_accessible')
-    list_filter = ('is_accessible', 'source_space__floor__building')
+    list_filter = ('is_accessible', 'source_space__floor_version__floor__building')
     search_fields = ('name',)
 
 

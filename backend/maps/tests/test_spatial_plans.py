@@ -12,7 +12,7 @@ from django.urls import reverse
 from rest_framework import status
 
 from maps.models import Campus, Building, Floor, SpatialPlan, SpatialPlanStatus, Space
-from .base import AuthenticatedAPITestCase
+from .base import AuthenticatedAPITestCase, create_floor_with_version
 from maps.tasks import process_spatial_plan_task
 
 
@@ -32,11 +32,11 @@ class SpatialPlanUploadTests(AuthenticatedAPITestCase):
             campus=self.campus,
             geometry=Polygon(((1, 1), (1, 9), (9, 9), (9, 1), (1, 1)))
         )
-        self.floor = Floor.objects.create(
+        self.floor = create_floor_with_version(
             name="Planta Baja",
             level=0,
             building=self.building,
-            geometry=Polygon(((1, 1), (1, 9), (9, 9), (9, 1), (1, 1)))
+            geometry=Polygon(((1, 1), (1, 9), (9, 9), (9, 1), (1, 1))),
         )
         self.upload_url = reverse('plan-upload')
 
@@ -128,7 +128,7 @@ class SpatialPlanUploadTests(AuthenticatedAPITestCase):
     def test_upload_duplicate_file_hash_prevention(self):
         """1.4 Verifica el rechazo de archivos duplicados mediante el hash SHA-256."""
         # Creamos una segunda planta para aislar la prueba de duplicación de entidad
-        floor2 = Floor.objects.create(
+        floor2 = create_floor_with_version(
             name="Planta Alta",
             level=1,
             building=self.building,
@@ -185,7 +185,7 @@ class SpatialPlanFileValidationTests(AuthenticatedAPITestCase):
             slug="campus-validacion",
             geometry=Polygon(((0, 0), (0, 10), (10, 10), (10, 0), (0, 0)))
         )
-        self.floor = Floor.objects.create(
+        self.floor = create_floor_with_version(
             name="Planta Pruebas",
             level=0,
             building=Building.objects.create(
@@ -292,7 +292,7 @@ class SpatialPlanTaskTests(TestCase):
             campus=self.campus,
             geometry=Polygon(((1, 1), (1, 9), (9, 9), (9, 1), (1, 1)))
         )
-        self.floor = Floor.objects.create(
+        self.floor = create_floor_with_version(
             name="Planta 1",
             level=1,
             building=self.building,
@@ -367,13 +367,13 @@ class SpatialPlanQueryTests(AuthenticatedAPITestCase):
             campus=self.campus,
             geometry=Polygon(((1, 1), (1, 9), (9, 9), (9, 1), (1, 1)))
         )
-        self.floor1 = Floor.objects.create(
+        self.floor1 = create_floor_with_version(
             name="Planta 1",
             level=1,
             building=self.building,
             geometry=Polygon(((1, 1), (1, 9), (9, 9), (9, 1), (1, 1)))
         )
-        self.floor2 = Floor.objects.create(
+        self.floor2 = create_floor_with_version(
             name="Planta 2",
             level=2,
             building=self.building,
@@ -477,7 +477,7 @@ class SpatialPlanApproveTests(AuthenticatedAPITestCase):
             campus=self.campus,
             geometry=Polygon(((1, 1), (1, 9), (9, 9), (9, 1), (1, 1)))
         )
-        self.floor = Floor.objects.create(
+        self.floor = create_floor_with_version(
             name="Planta 1",
             level=1,
             building=self.building,
@@ -511,6 +511,7 @@ class SpatialPlanApproveTests(AuthenticatedAPITestCase):
 
     def test_approve_plan_using_ai_proposal(self):
         """4.1 Verifica la aprobación usando la propuesta de IA por defecto y creación de objetos Space en PostGIS."""
+        previous_version_id = self.floor.active_version_id
         url = reverse('plan-approve', kwargs={'pk': self.plan_review.id})
         response = self.client.post(url, {}, format='json')
 
@@ -518,9 +519,14 @@ class SpatialPlanApproveTests(AuthenticatedAPITestCase):
         
         self.plan_review.refresh_from_db()
         self.assertEqual(self.plan_review.status, SpatialPlanStatus.APPROVED)
+        self.floor.refresh_from_db()
+        self.assertNotEqual(self.floor.active_version_id, previous_version_id)
+        self.assertEqual(self.floor.active_version.version_number, 2)
+        self.assertEqual(self.floor.active_version.source_plan_id, self.plan_review.id)
+        self.assertTrue(self.floor.versions.filter(pk=previous_version_id).exists())
 
         # Verificar que se crearon los 2 recintos asociados a la planta en PostGIS
-        spaces = Space.objects.filter(floor=self.floor)
+        spaces = Space.objects.filter(floor_version=self.floor.active_version)
         self.assertEqual(spaces.count(), 2)
 
         space_names = list(spaces.values_list('name', flat=True))
@@ -529,6 +535,7 @@ class SpatialPlanApproveTests(AuthenticatedAPITestCase):
 
     def test_approve_plan_with_edited_draft_data(self):
         """4.2 Verifica que los datos editados por el usuario prevalecen sobre la propuesta original."""
+        previous_version_id = self.floor.active_version_id
         url = reverse('plan-approve', kwargs={'pk': self.plan_review.id})
         
         edited_payload = {
@@ -548,16 +555,21 @@ class SpatialPlanApproveTests(AuthenticatedAPITestCase):
 
         self.plan_review.refresh_from_db()
         self.assertEqual(self.plan_review.status, SpatialPlanStatus.APPROVED)
+        self.floor.refresh_from_db()
+        self.assertNotEqual(self.floor.active_version_id, previous_version_id)
+        self.assertEqual(self.floor.active_version.version_number, 2)
+        self.assertEqual(self.floor.active_version.source_plan_id, self.plan_review.id)
+        self.assertTrue(self.floor.versions.filter(pk=previous_version_id).exists())
 
         # Solo debe existir 1 recinto con el nombre editado
-        spaces = Space.objects.filter(floor=self.floor)
+        spaces = Space.objects.filter(floor_version=self.floor.active_version)
         self.assertEqual(spaces.count(), 1)
         self.assertEqual(spaces.first().name, "Laboratorio de Robótica (Editado)")
 
     def test_approve_plan_invalid_status(self):
         """4.3 Verifica error HTTP 400 al intentar aprobar planos en estado UPLOADED o APPROVED."""
         # Creamos una planta auxiliar para no violar el UNIQUE constraint
-        floor_uploaded = Floor.objects.create(
+        floor_uploaded = create_floor_with_version(
             name="Planta Auxiliar Uploaded",
             level=2,
             building=self.building,
@@ -580,7 +592,7 @@ class SpatialPlanApproveTests(AuthenticatedAPITestCase):
     def test_approve_plan_empty_spaces_rejection(self):
         """4.4 Verifica que se rechace la aprobación de propuestas que contengan cero recintos."""
         # Creamos una planta auxiliar para no violar el UNIQUE constraint
-        floor_empty = Floor.objects.create(
+        floor_empty = create_floor_with_version(
             name="Planta Auxiliar Vacía",
             level=3,
             building=self.building,
@@ -605,6 +617,8 @@ class SpatialPlanApproveTests(AuthenticatedAPITestCase):
         """4.5 Verifica que un error a mitad de inserción haga rollback completo (0 espacios creados y estado intacto)."""
         # Forzamos que la primera creación de Space lance una excepción
         mock_space_create.side_effect = Exception("Fallo simulado en PostGIS/Database")
+        previous_version_id = self.floor.active_version_id
+        previous_version_count = self.floor.versions.count()
 
         url = reverse('plan-approve', kwargs={'pk': self.plan_review.id})
         
@@ -616,7 +630,10 @@ class SpatialPlanApproveTests(AuthenticatedAPITestCase):
         # Verificación del Rollback: Estado intacto y cero espacios creados
         self.plan_review.refresh_from_db()
         self.assertEqual(self.plan_review.status, SpatialPlanStatus.REQUIRES_REVIEW)
-        self.assertEqual(Space.objects.filter(floor=self.floor).count(), 0)
+        self.floor.refresh_from_db()
+        self.assertEqual(self.floor.active_version_id, previous_version_id)
+        self.assertEqual(self.floor.versions.count(), previous_version_count)
+        self.assertEqual(Space.objects.filter(floor_version=self.floor.active_version).count(), 0)
 
 class SpatialPlanRejectTests(AuthenticatedAPITestCase):
     """Pruebas de integración para el rechazo manual de planos (POST /api/plans/<id>/reject/)."""
@@ -634,13 +651,13 @@ class SpatialPlanRejectTests(AuthenticatedAPITestCase):
             campus=self.campus,
             geometry=Polygon(((1, 1), (1, 9), (9, 9), (9, 1), (1, 1)))
         )
-        self.floor1 = Floor.objects.create(
+        self.floor1 = create_floor_with_version(
             name="Planta 1",
             level=1,
             building=self.building,
             geometry=Polygon(((1, 1), (1, 9), (9, 9), (9, 1), (1, 1)))
         )
-        self.floor2 = Floor.objects.create(
+        self.floor2 = create_floor_with_version(
             name="Planta 2",
             level=2,
             building=self.building,

@@ -5,7 +5,7 @@ from rest_framework import status
 
 from maps.models import Campus, Building, Floor, Space, NavigationEdge, Portal, VConn
 from uuid import uuid4
-from .base import AuthenticatedAPITestCase
+from .base import AuthenticatedAPITestCase, create_floor_with_version
 from maps.graph_builder import GraphBuilder
 from maps.routing_strategies import FastestPathStrategy, AccessiblePathStrategy
 from maps.navigation_facade import NavigationFacade
@@ -36,7 +36,7 @@ class RoutingModuleTestCase(AuthenticatedAPITestCase):
             code='ED-ROUTING',
             geometry=Polygon(((10, 10), (10, 90), (90, 90), (90, 10), (10, 10)))
         )
-        cls.floor = Floor.objects.create(
+        cls.floor = create_floor_with_version(
             building=cls.building,
             level=0,
             name='Planta Baja',
@@ -44,43 +44,47 @@ class RoutingModuleTestCase(AuthenticatedAPITestCase):
         )
 
         cls.s1 = Space.objects.create(
-            floor=cls.floor, name='Origen', space_type='CORRIDOR',
+            floor_version=cls.floor.active_version, name='Origen', space_type='CORRIDOR',
             geometry=Polygon(((10, 10), (10, 20), (20, 20), (20, 10), (10, 10)))
         )
         cls.s2 = Space.objects.create(
-            floor=cls.floor, name='Escalera (Rápida)', space_type='STAIRS',
+            floor_version=cls.floor.active_version, name='Escalera (Rápida)', space_type='STAIRS',
             geometry=Polygon(((20, 10), (20, 20), (30, 20), (30, 10), (20, 10)))
         )
         cls.s3 = Space.objects.create(
-            floor=cls.floor, name='Rampa PMR (Accesible)', space_type='CORRIDOR',
+            floor_version=cls.floor.active_version, name='Rampa PMR (Accesible)', space_type='CORRIDOR',
             geometry=Polygon(((10, 20), (10, 30), (20, 30), (20, 20), (10, 20)))
         )
         cls.s4 = Space.objects.create(
-            floor=cls.floor, name='Destino', space_type='ROOM',
+            floor_version=cls.floor.active_version, name='Destino', space_type='ROOM',
             geometry=Polygon(((30, 10), (30, 20), (40, 20), (40, 10), (30, 10)))
         )
         cls.s5_isolated = Space.objects.create(
-            floor=cls.floor, name='Espacio Desconectado', space_type='ROOM',
+            floor_version=cls.floor.active_version, name='Espacio Desconectado', space_type='ROOM',
             geometry=Polygon(((80, 80), (80, 90), (90, 90), (90, 80), (80, 80)))
         )
 
         # Aristas: Ruta corta inaccesible por escaleras
         NavigationEdge.objects.create(
             name='E1-2', source_space=cls.s1, target_space=cls.s2,
+            floor_version=cls.floor.active_version,
             geometry=LineString((15, 15), (25, 15)), is_accessible=False
         )
         NavigationEdge.objects.create(
             name='E2-4', source_space=cls.s2, target_space=cls.s4,
+            floor_version=cls.floor.active_version,
             geometry=LineString((25, 15), (35, 15)), is_accessible=True
         )
 
         # Aristas: Ruta mas larga accesible por rampa
         NavigationEdge.objects.create(
             name='E1-3', source_space=cls.s1, target_space=cls.s3,
+            floor_version=cls.floor.active_version,
             geometry=LineString((15, 15), (15, 25)), is_accessible=True
         )
         NavigationEdge.objects.create(
             name='E3-4', source_space=cls.s3, target_space=cls.s4,
+            floor_version=cls.floor.active_version,
             geometry=LineString((15, 25), (35, 15)), is_accessible=True
         )
 
@@ -154,21 +158,23 @@ class RoutingModuleTestCase(AuthenticatedAPITestCase):
         self.assertEqual(response.data['path'], [self.s1.id, self.s3.id, self.s4.id])
 
     def test_reciprocal_vconn_crosses_floors_without_route_score(self):
-        floor2 = Floor.objects.create(
+        floor2 = create_floor_with_version(
             building=self.building, level=1, name='Planta Primera',
             geometry=Polygon(((10, 10), (10, 90), (90, 90), (90, 10), (10, 10)))
         )
         destination = Space.objects.create(
-            floor=floor2, name='Destino superior', space_type='ROOM',
+            floor_version=floor2.active_version, name='Destino superior', space_type='ROOM',
             geometry=Polygon(((10, 10), (10, 20), (20, 20), (20, 10), (10, 10)))
         )
         group_id = uuid4()
         lower = VConn.objects.create(
             group_id=group_id, type=VConn.VConnType.LIFT, space=self.s4,
+            floor_version=self.floor.active_version,
             geometry=Point(33, 14, srid=0), validation_status='APPROVED'
         )
         upper = VConn.objects.create(
             group_id=group_id, type=VConn.VConnType.LIFT, space=destination,
+            floor_version=floor2.active_version,
             geometry=Point(13, 14, srid=0), vconn_next=lower, validation_status='APPROVED'
         )
         lower.vconn_next = upper
@@ -182,7 +188,7 @@ class RoutingModuleTestCase(AuthenticatedAPITestCase):
 
     def test_route_steps_include_portal_used_between_spaces(self):
         portal = Portal.objects.create(
-            floor=self.floor,
+            floor_version=self.floor.active_version,
             type=Portal.PortalType.DOOR,
             geometry=Point(20, 15, srid=0),
             space_a=self.s1,

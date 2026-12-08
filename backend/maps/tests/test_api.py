@@ -3,7 +3,7 @@ from django.contrib.gis.geos import Polygon, LineString
 from rest_framework import status
 
 from maps.models import Campus, Building, Floor, Space, NavigationEdge
-from .base import AuthenticatedAPITestCase
+from .base import AuthenticatedAPITestCase, create_floor_with_version
 
 
 class MapsAPITestCase(AuthenticatedAPITestCase):
@@ -26,20 +26,20 @@ class MapsAPITestCase(AuthenticatedAPITestCase):
             code="ED-INF",
             geometry=Polygon(((10, 10), (10, 90), (90, 90), (90, 10), (10, 10)))
         )
-        cls.floor = Floor.objects.create(
+        cls.floor = create_floor_with_version(
             building=cls.building,
             level=1,
             name="Primera Planta",
             geometry=Polygon(((10, 10), (10, 90), (90, 90), (90, 10), (10, 10)))
         )
         cls.space_1 = Space.objects.create(
-            floor=cls.floor,
+            floor_version=cls.floor.active_version,
             name="Laboratorio 1.1",
             space_type="LABORATORY",
             geometry=Polygon(((15, 15), (15, 30), (30, 30), (30, 15), (15, 15)))
         )
         cls.space_2 = Space.objects.create(
-            floor=cls.floor,
+            floor_version=cls.floor.active_version,
             name="Aula 1.2",
             space_type="CLASSROOM",
             geometry=Polygon(((35, 15), (35, 30), (50, 30), (50, 15), (35, 15)))
@@ -48,6 +48,7 @@ class MapsAPITestCase(AuthenticatedAPITestCase):
             name="Pasillo Lab-Aula",
             source_space=cls.space_1,
             target_space=cls.space_2,
+            floor_version=cls.floor.active_version,
             geometry=LineString((22.5, 22.5), (42.5, 22.5)),
             is_accessible=True
         )

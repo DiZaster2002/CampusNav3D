@@ -27,12 +27,14 @@ class GraphBuilder:
         graph = nx.DiGraph()
 
         # 1. Filtrado base de espacios (Nodos)
-        spaces_queryset = Space.objects.select_related('floor', 'floor__building').all()
+        spaces_queryset = Space.objects.select_related('floor_version__floor__building').filter(
+            floor_version__floor__active_version_id=F('floor_version_id')
+        )
         
         if floor_id:
-            spaces_queryset = spaces_queryset.filter(floor_id=floor_id)
+            spaces_queryset = spaces_queryset.filter(floor_version__floor_id=floor_id)
         elif building_id:
-            spaces_queryset = spaces_queryset.filter(floor__building_id=building_id)
+            spaces_queryset = spaces_queryset.filter(floor_version__floor__building_id=building_id)
 
         # Mapeo rápido de IDs de espacios válidos en el contexto
         valid_space_ids = set(spaces_queryset.values_list('id', flat=True))
@@ -100,15 +102,17 @@ class GraphBuilder:
 
         # Cada VConn es un extremo local; el cambio entre plantas cuesta cero.
         if floor_id is None:
-            vconns = VConn.objects.select_related('space', 'space__floor', 'vconn_next').filter(
+            vconns = VConn.objects.select_related('space__floor_version__floor', 'vconn_next').filter(
                 validation_status='APPROVED',
+                space__floor_version__floor__active_version_id=F('space__floor_version_id'),
+                vconn_next__space__floor_version__floor__active_version_id=F('vconn_next__space__floor_version_id'),
                 vconn_next__isnull=False,
                 vconn_next__vconn_next_id=F('pk'),
                 vconn_next__group_id=F('group_id'),
                 vconn_next__type=F('type'),
-            ).exclude(space__floor_id=F('vconn_next__space__floor_id'))
+            ).exclude(space__floor_version__floor_id=F('vconn_next__space__floor_version__floor_id'))
             if building_id:
-                vconns = vconns.filter(space__floor__building_id=building_id)
+                vconns = vconns.filter(space__floor_version__floor__building_id=building_id)
             for vconn in vconns:
                 node = ('vconn', vconn.pk)
                 graph.add_node(node, node_type='vconn', group_id=str(vconn.group_id),
