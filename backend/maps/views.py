@@ -5,6 +5,7 @@ from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated, IsAuthenticatedOrReadOnly
 from rest_framework.decorators import action
 from django.db import transaction
+from django.db.models import F
 from uuid import UUID, uuid4
 
 from .models import Campus, Building, Floor, Space, NavigationEdge, Portal, VConn, SpatialPlan
@@ -39,6 +40,13 @@ class BuildingViewSet(viewsets.ModelViewSet):
     serializer_class = BuildingSerializer
     permission_classes = [IsAuthenticatedOrReadOnly]
 
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        campus_id = self.request.query_params.get('campus_id') or self.request.query_params.get('campus')
+        if campus_id is not None:
+            queryset = queryset.filter(campus_id=campus_id)
+        return queryset
+
 
 class FloorViewSet(viewsets.ModelViewSet):
     queryset = Floor.objects.all()
@@ -50,6 +58,16 @@ class SpaceViewSet(viewsets.ModelViewSet):
     queryset = Space.objects.all()
     serializer_class = SpaceSerializer
     permission_classes = [IsAuthenticatedOrReadOnly]
+
+    def get_queryset(self):
+        # La API de navegación representa el modelo aprobado actualmente activo.
+        queryset = super().get_queryset().filter(
+            floor_version__floor__active_version_id=F('floor_version_id')
+        )
+        floor_id = self.request.query_params.get('floor_id')
+        if floor_id is not None:
+            queryset = queryset.filter(floor_version__floor_id=floor_id)
+        return queryset
 
 
 class NavigationEdgeViewSet(viewsets.ModelViewSet):
