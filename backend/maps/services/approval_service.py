@@ -1,8 +1,9 @@
 from django.db import transaction
+from django.db.models import Max
 from django.shortcuts import get_object_or_404
 from django.contrib.gis.geos import Polygon
 
-from ..models import SpatialPlan, SpatialPlanStatus, Space, Floor
+from ..models import SpatialPlan, SpatialPlanStatus, Space, Floor, FloorVersion
 from ..geometry_utils import ensure_valid_pixel_geometry
 
 
@@ -13,8 +14,8 @@ class ApprovalService:
     @transaction.atomic
     def approve_plan(cls, plan_id: int, edited_draft_data: dict = None) -> tuple[SpatialPlan, list[int]]:
         """
-        Valida la propuesta vectorial, crea las geometrías de tipo Space en PostGIS
-        y actualiza el estado del plano a APPROVED dentro de una transacción atómica.
+        Valida la propuesta, crea una FloorVersion con sus espacios y la activa
+        junto con la aprobación del plan dentro de una transacción atómica.
         """
         plan = get_object_or_404(SpatialPlan, pk=plan_id)
 
@@ -31,13 +32,28 @@ class ApprovalService:
         if not spaces_data or len(spaces_data) == 0:
             raise ValueError("No se puede aprobar un plano sin geometría. La propuesta no contiene ningún espacio/recinto válido.")
 
-        created_spaces = []
         target_obj = plan.spatial_object
         if not isinstance(target_obj, Floor):
             raise ValueError('La aprobación de espacios requiere un SpatialPlan asociado a una Floor.')
 
+        previous_version = target_obj.active_version
+        if previous_version is None:
+            raise ValueError('La planta necesita una versión activa para establecer la frontera de la nueva versión.')
+
+        last_number = FloorVersion.objects.filter(floor=target_obj).aggregate(
+            last_number=Max('version_number')
+        )['last_number'] or 0
+        new_version = FloorVersion.objects.create(
+            floor=target_obj,
+            version_number=last_number + 1,
+            geometry=previous_version.geometry.clone(),
+            source_plan=plan,
+        )
+
+        created_spaces = []
+
         for space_info in spaces_data:
-            coords = space_info.get('coordinates', [])
+            coords = list(space_info.get('coordinates', []))
             if len(coords) >= 3:
                 # Garantizar polígono cerrado para PostGIS
                 if coords[0] != coords[-1]:
@@ -46,7 +62,7 @@ class ApprovalService:
                 try:
                     poly = ensure_valid_pixel_geometry(Polygon(coords), 'space geometry')
                     space = Space.objects.create(
-                        floor=target_obj,
+                        floor_version=new_version,
                         name=space_info.get('name', 'Espacio Detectado'),
                         space_type=space_info.get('type', 'ROOM'),
                         geometry=poly
@@ -60,5 +76,8 @@ class ApprovalService:
         if edited_draft_data:
             plan.intermediate_proposal = edited_draft_data
         plan.save(update_fields=['status', 'intermediate_proposal', 'updated_at'])
+
+        target_obj.active_version = new_version
+        target_obj.save(update_fields=['active_version'])
 
         return plan, created_spaces

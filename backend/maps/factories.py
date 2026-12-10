@@ -68,12 +68,15 @@ class BuildingCreator(BaseCreator):
 class FloorCreator(BaseCreator):
     @staticmethod
     def execute_creation(**kwargs):
-        from maps.models import Floor
+        from maps.models import Floor, FloorVersion
         floor = Floor.objects.create(
             building=kwargs.get('building'),
             level=kwargs.get('level'),
-            name=kwargs.get('name'), geometry=kwargs.get('geometry')
+            name=kwargs.get('name')
         )
+        version = FloorVersion.objects.create(floor=floor, version_number=1, geometry=kwargs.get('geometry'))
+        floor.active_version = version
+        floor.save(update_fields=['active_version'])
         return floor, True
 
 @SpatialEntityFactory.register('space')
@@ -81,8 +84,10 @@ class SpaceCreator(BaseCreator):
     @staticmethod
     def execute_creation(**kwargs):
         from maps.models import Space
+        floor = kwargs.get('floor')
+        version = kwargs.get('floor_version') or (floor.active_version if floor else None)
         space = Space.objects.create(
-            floor=kwargs.get('floor'),
+            floor_version=version,
             name=kwargs.get('name'), space_type=kwargs.get('space_type', 'ROOM'),
             geometry=kwargs.get('geometry')
         )
@@ -96,5 +101,9 @@ class EdgeCreator(BaseCreator):
         return NavigationEdge.objects.get_or_create(
             source_space=kwargs.get('source_space'),
             target_space=kwargs.get('target_space'),
-            defaults={'name': kwargs.get('name', ''), 'geometry': kwargs.get('geometry'), 'is_accessible': kwargs.get('is_accessible', True)}
+            defaults={
+                'floor_version': kwargs.get('floor_version') or kwargs['source_space'].floor_version,
+                'name': kwargs.get('name', ''), 'geometry': kwargs.get('geometry'),
+                'is_accessible': kwargs.get('is_accessible', True),
+            }
         )

@@ -5,6 +5,7 @@ from django.contrib.gis.geos import Polygon
 
 from maps.models import Campus, Building, Floor, SpatialPlan, SpatialPlanStatus, Space
 from maps.services import PlanService, ApprovalService, IngestionService
+from .base import create_floor_with_version
 
 
 class ServiceLayerTestCase(TestCase):
@@ -22,7 +23,7 @@ class ServiceLayerTestCase(TestCase):
             campus=self.campus,
             geometry=Polygon(((1, 1), (1, 9), (9, 9), (9, 1), (1, 1)))
         )
-        self.floor = Floor.objects.create(
+        self.floor = create_floor_with_version(
             name="Planta 1 Service",
             level=1,
             building=self.building,
@@ -92,13 +93,21 @@ class ServiceLayerTestCase(TestCase):
             file_hash="hash_approval_service_1",
             intermediate_proposal=self.valid_proposal
         )
+        previous_version_id = self.floor.active_version_id
 
         approved_plan, created_spaces = ApprovalService.approve_plan(plan_review.id)
 
         self.assertEqual(approved_plan.status, SpatialPlanStatus.APPROVED)
         self.assertEqual(len(created_spaces), 1)
-        self.assertEqual(Space.objects.filter(floor=self.floor).count(), 1)
-        self.assertEqual(Space.objects.first().name, "Despacho S1")
+        self.floor.refresh_from_db()
+        self.assertNotEqual(self.floor.active_version_id, previous_version_id)
+        self.assertEqual(self.floor.active_version.version_number, 2)
+        self.assertEqual(self.floor.active_version.source_plan_id, plan_review.id)
+        self.assertEqual(self.floor.versions.count(), 2)
+        self.assertTrue(self.floor.versions.filter(pk=previous_version_id).exists())
+        active_spaces = Space.objects.filter(floor_version=self.floor.active_version)
+        self.assertEqual(active_spaces.count(), 1)
+        self.assertEqual(active_spaces.first().name, "Despacho S1")
 
     def test_approval_service_approve_empty_proposal_raises_error(self):
         """Verifica que aprobar una propuesta vacía lance ValueError en la capa de servicio."""

@@ -124,7 +124,7 @@ class NavigationFacade:
         # 5. Enriquecer los nodos de la ruta con información del modelo Space
         if path_node_ids:
             space_ids = [node_id for node_id in path_node_ids if isinstance(node_id, int)]
-            spaces = Space.objects.filter(id__in=space_ids).select_related('floor', 'floor__building')
+            spaces = Space.objects.filter(id__in=space_ids).select_related('floor_version__floor__building')
             space_map = {space.id: space for space in spaces}
 
             detailed_path = []

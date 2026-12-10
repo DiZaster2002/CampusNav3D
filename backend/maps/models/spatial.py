@@ -4,7 +4,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.contrib.contenttypes.fields import GenericForeignKey
 
 from .base import SpatialComponent
-from .structure import Floor
+from .structure import Floor, FloorVersion
 
 
 class SpatialPlanStatus(models.TextChoices):
@@ -94,12 +94,37 @@ class Space(models.Model, SpatialComponent):
         ('RESTRICTED', 'Zona Restringida / Técnica'),
     ]
 
-    floor = models.ForeignKey(Floor, on_delete=models.CASCADE, related_name='spaces')
+    floor_version = models.ForeignKey(FloorVersion, on_delete=models.CASCADE, related_name='spaces')
     name = models.CharField(max_length=100, help_text="Ej: Aula 1.1, Despacho 202")
     space_type = models.CharField(max_length=20, choices=SPACE_TYPES, default='ROOM')
+    metadata = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
     # Geometría: Polígono cerrado que representa el área útil interna de la celda
-    geometry = models.PolygonField(srid=0, help_text="Geometría en píxeles del plano de su planta")
+    geometry = models.PolygonField(srid=0, help_text="Geometría en píxeles del plano de su versión de planta")
+
+    @property
+    def floor(self):
+        return self.floor_version.floor
+
+    @property
+    def floor_id(self):
+        return self.floor_version.floor_id
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+        from ..geometry_utils import ensure_valid_pixel_geometry
+        try:
+            self.geometry = ensure_valid_pixel_geometry(self.geometry, 'space geometry')
+        except ValueError as exc:
+            raise ValidationError({'geometry': str(exc)}) from exc
+        if self.floor_version_id and self.geometry and not self.floor_version.geometry.covers(self.geometry):
+            raise ValidationError({'geometry': 'El espacio debe quedar completamente dentro de la frontera de su versión de planta.'})
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        return super().save(*args, **kwargs)
 
     @property
     def is_leaf(self) -> bool:
@@ -127,6 +152,7 @@ class NavigationEdge(models.Model):
         related_name='incoming_edges',
         help_text="Espacio de destino (Nodo B)"
     )
+    floor_version = models.ForeignKey(FloorVersion, on_delete=models.CASCADE, related_name='navigation_edges')
     # Geometría de tipo Línea para pintar el camino exacto de navegación
     geometry = models.LineStringField(srid=0, help_text="Línea de navegación en píxeles del plano de la planta")
     
@@ -137,8 +163,17 @@ class NavigationEdge(models.Model):
 
     def clean(self):
         from django.core.exceptions import ValidationError
-        if self.source_space_id and self.target_space_id and self.source_space.floor_id != self.target_space.floor_id:
-            raise ValidationError('NavigationEdge debe conectar espacios del mismo plano; use VConn entre plantas.')
+        if self.source_space_id and self.target_space_id:
+            if self.source_space.floor_version_id != self.target_space.floor_version_id:
+                raise ValidationError('NavigationEdge debe conectar espacios de la misma versión; use VConn entre plantas.')
+            if self.floor_version_id and self.source_space.floor_version_id != self.floor_version_id:
+                raise ValidationError('NavigationEdge y sus espacios deben pertenecer a la misma versión.')
+        if self.geometry and self.floor_version_id and not self.floor_version.geometry.covers(self.geometry):
+            raise ValidationError({'geometry': 'La arista debe quedar dentro de la frontera de su versión de planta.'})
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        return super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.name or 'Tramo'} ({self.source_space.name} -> {self.target_space.name})"
@@ -150,7 +185,7 @@ class Portal(models.Model):
         DOOR = 'DOOR', 'Puerta de acceso'
         VIRTUAL = 'VIRTUAL', 'Conexión virtual'
 
-    floor = models.ForeignKey(Floor, on_delete=models.CASCADE, related_name='portals')
+    floor_version = models.ForeignKey(FloorVersion, on_delete=models.CASCADE, related_name='portals')
     type = models.CharField(max_length=10, choices=PortalType.choices)
     geometry = models.PointField(srid=0, help_text="Punto en píxeles del plano de la planta")
     space_a = models.ForeignKey(Space, on_delete=models.CASCADE, related_name='portals_as_a')
@@ -161,16 +196,31 @@ class Portal(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
+    @property
+    def floor(self):
+        return self.floor_version.floor
+
+    @property
+    def floor_id(self):
+        return self.floor_version.floor_id
+
     def clean(self):
         from django.core.exceptions import ValidationError
         if self.space_a_id and self.space_b_id:
-            if self.space_a.floor_id != self.floor_id or self.space_b.floor_id != self.floor_id:
-                raise ValidationError('Los dos espacios del Portal deben pertenecer a su planta.')
+            if (self.space_a.floor_version_id != self.floor_version_id or
+                    self.space_b.floor_version_id != self.floor_version_id):
+                raise ValidationError('Los dos espacios del Portal deben pertenecer a su versión de planta.')
             if self.space_a_id == self.space_b_id:
                 raise ValidationError('Un Portal debe conectar dos espacios distintos.')
             if self.geometry and (not self.geometry.intersects(self.space_a.geometry) or
                                   not self.geometry.intersects(self.space_b.geometry)):
                 raise ValidationError('El punto del Portal debe intersectar las geometrías de ambos espacios.')
+        if self.geometry and self.floor_version_id and not self.floor_version.geometry.covers(self.geometry):
+            raise ValidationError({'geometry': 'El punto del Portal debe quedar dentro de la frontera de su versión de planta.'})
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        return super().save(*args, **kwargs)
 
 
 class VConn(models.Model):
@@ -182,6 +232,7 @@ class VConn(models.Model):
     group_id = models.UUIDField(db_index=True, help_text="Identifica el conector vertical común a varios pares")
     type = models.CharField(max_length=10, choices=VConnType.choices)
     space = models.ForeignKey(Space, on_delete=models.CASCADE, related_name='vertical_connections')
+    floor_version = models.ForeignKey(FloorVersion, on_delete=models.CASCADE, related_name='vertical_connections')
     geometry = models.PointField(srid=0, help_text="Punto del extremo en píxeles del plano de la planta")
     vconn_next = models.ForeignKey('self', null=True, blank=True, on_delete=models.PROTECT, related_name='vconn_previous',
                                    help_text="Extremo recíproco del par en otra planta")
@@ -193,6 +244,7 @@ class VConn(models.Model):
 
     def clean(self):
         from django.core.exceptions import ValidationError
+        self._validate_local_geometry()
         if self.pk is not None and self.vconn_next_id == self.pk:
             raise ValidationError({'vconn_next': 'Una VConn no puede apuntarse a sí misma.'})
         if self.vconn_next_id:
@@ -203,5 +255,15 @@ class VConn(models.Model):
                 raise ValidationError({'vconn_next': 'El par debe compartir group_id y tipo.'})
             if other.space.floor_id == self.space.floor_id:
                 raise ValidationError({'vconn_next': 'Los extremos deben pertenecer a plantas distintas.'})
+    def _validate_local_geometry(self):
+        from django.core.exceptions import ValidationError
+        if self.space_id and self.floor_version_id and self.space.floor_version_id != self.floor_version_id:
+            raise ValidationError({'floor_version': 'VConn y su espacio deben pertenecer a la misma versión.'})
         if self.geometry and self.space_id and not self.geometry.intersects(self.space.geometry):
             raise ValidationError({'geometry': 'El punto VConn debe estar dentro de su espacio asociado.'})
+        if self.geometry and self.floor_version_id and not self.floor_version.geometry.covers(self.geometry):
+            raise ValidationError({'geometry': 'El punto VConn debe quedar dentro de la frontera de su versión de planta.'})
+
+    def save(self, *args, **kwargs):
+        self._validate_local_geometry()
+        return super().save(*args, **kwargs)

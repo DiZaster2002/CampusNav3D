@@ -5,6 +5,7 @@ from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated, IsAuthenticatedOrReadOnly
 from rest_framework.decorators import action
 from django.db import transaction
+from django.db.models import F
 from uuid import UUID, uuid4
 
 from .models import Campus, Building, Floor, Space, NavigationEdge, Portal, VConn, SpatialPlan
@@ -39,6 +40,13 @@ class BuildingViewSet(viewsets.ModelViewSet):
     serializer_class = BuildingSerializer
     permission_classes = [IsAuthenticatedOrReadOnly]
 
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        campus_id = self.request.query_params.get('campus_id') or self.request.query_params.get('campus')
+        if campus_id is not None:
+            queryset = queryset.filter(campus_id=campus_id)
+        return queryset
+
 
 class FloorViewSet(viewsets.ModelViewSet):
     queryset = Floor.objects.all()
@@ -51,6 +59,16 @@ class SpaceViewSet(viewsets.ModelViewSet):
     serializer_class = SpaceSerializer
     permission_classes = [IsAuthenticatedOrReadOnly]
 
+    def get_queryset(self):
+        # La API de navegación representa el modelo aprobado actualmente activo.
+        queryset = super().get_queryset().filter(
+            floor_version__floor__active_version_id=F('floor_version_id')
+        )
+        floor_id = self.request.query_params.get('floor_id')
+        if floor_id is not None:
+            queryset = queryset.filter(floor_version__floor_id=floor_id)
+        return queryset
+
 
 class NavigationEdgeViewSet(viewsets.ModelViewSet):
     queryset = NavigationEdge.objects.all()
@@ -59,7 +77,7 @@ class NavigationEdgeViewSet(viewsets.ModelViewSet):
 
 
 class PortalViewSet(viewsets.ModelViewSet):
-    queryset = Portal.objects.select_related('floor', 'space_a', 'space_b')
+    queryset = Portal.objects.select_related('floor_version__floor', 'space_a', 'space_b')
     serializer_class = PortalSerializer
     permission_classes = [IsAuthenticatedOrReadOnly]
 
@@ -94,15 +112,17 @@ class VConnViewSet(viewsets.ModelViewSet):
             group_id = UUID(str(request.data['group_id'])) if request.data.get('group_id') else uuid4()
             group_records = VConn.objects.filter(group_id=group_id)
             if group_records.exists():
-                if group_records.exclude(type=kind).exists() or group_records.exclude(space__floor__building_id=spaces[0].floor.building_id).exists():
+                if group_records.exclude(type=kind).exists() or group_records.exclude(space__floor_version__floor__building_id=spaces[0].floor.building_id).exists():
                     raise ValueError('El group_id existente pertenece a otro tipo o edificio.')
                 floor_ids = {spaces[0].floor_id, spaces[1].floor_id}
-                if group_records.filter(space__floor_id__in=floor_ids).exists():
+                if group_records.filter(space__floor_version__floor_id__in=floor_ids).exists():
                     raise ValueError('Este grupo ya tiene una pareja conectada a una de esas plantas.')
             with transaction.atomic():
                 first = VConn.objects.create(group_id=group_id, type=kind, space=spaces[0], geometry=points[0],
+                                             floor_version=spaces[0].floor_version,
                                              validation_status=request.data.get('validation_status', 'REQUIRES_REVIEW'))
                 second = VConn.objects.create(group_id=group_id, type=kind, space=spaces[1], geometry=points[1],
+                                              floor_version=spaces[1].floor_version,
                                               vconn_next=first,
                                               validation_status=request.data.get('validation_status', 'REQUIRES_REVIEW'))
                 first.vconn_next = second

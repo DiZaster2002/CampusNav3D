@@ -3,7 +3,7 @@ import os
 from rest_framework import serializers
 from django.contrib.contenttypes.models import ContentType
 from django.conf import settings
-from .models import Campus, Building, Floor, Space, NavigationEdge, Portal, VConn, SpatialPlan
+from .models import Campus, Building, Floor, FloorVersion, Space, NavigationEdge, Portal, VConn, SpatialPlan
 from .geometry_utils import CustomGeometryField
 
 # Extensiones y tipos MIME autorizados para planos espaciales
@@ -51,7 +51,8 @@ class CampusSerializer(LocalFrameSerializer):
 
     class Meta:
         model = Campus
-        fields = ('id', 'name', 'slug', 'created_at', 'geometry', 'coordinate_system')
+        fields = ('id', 'name', 'institution', 'slug', 'created_at', 'updated_at', 'geometry', 'coordinate_system')
+        read_only_fields = ('created_at', 'updated_at')
 
 
 class BuildingSerializer(LocalFrameSerializer):
@@ -60,38 +61,60 @@ class BuildingSerializer(LocalFrameSerializer):
 
     class Meta:
         model = Building
-        fields = ('id', 'name', 'code', 'campus', 'geometry', 'coordinate_system')
+        fields = ('id', 'name', 'code', 'campus', 'created_at', 'updated_at', 'metadata', 'geometry', 'coordinate_system')
+        read_only_fields = ('created_at', 'updated_at')
 
 
 class FloorSerializer(LocalFrameSerializer):
     """Serializa Floor en el contrato espacial local."""
-    geometry = CustomGeometryField()
+    geometry = serializers.SerializerMethodField()
+
+    def get_geometry(self, obj):
+        return CustomGeometryField().to_representation(obj.active_version.geometry) if obj.active_version_id else None
 
     class Meta:
         model = Floor
-        fields = ('id', 'level', 'name', 'building', 'geometry', 'coordinate_system')
+        fields = ('id', 'level', 'name', 'building', 'created_at', 'updated_at', 'geometry', 'coordinate_system')
+        read_only_fields = ('created_at', 'updated_at')
 
 
 class SpaceSerializer(LocalFrameSerializer):
     """Serializa las celdas IndoorGML en el contrato espacial local."""
     geometry = CustomGeometryField()
+    floor = serializers.IntegerField(source='floor_version.floor_id', read_only=True)
+    floor_version = serializers.PrimaryKeyRelatedField(queryset=FloorVersion.objects.all())
 
     class Meta:
         model = Space
-        fields = ('id', 'name', 'space_type', 'floor', 'geometry', 'coordinate_system')
+        fields = ('id', 'name', 'space_type', 'floor', 'floor_version', 'metadata', 'created_at', 'updated_at', 'geometry', 'coordinate_system')
+        read_only_fields = ('created_at', 'updated_at')
+
+    def validate(self, attrs):
+        version = attrs.get('floor_version', getattr(self.instance, 'floor_version', None))
+        geometry = attrs.get('geometry', getattr(self.instance, 'geometry', None))
+        if version and geometry and not version.geometry.covers(geometry):
+            raise serializers.ValidationError({'geometry': 'El espacio debe quedar dentro de la frontera de su versión de planta.'})
+        return attrs
 
 class NavigationEdgeSerializer(LocalFrameSerializer):
     """Serializa las conexiones del grafo en el contrato espacial local."""
     geometry = CustomGeometryField()
+    floor_version = serializers.PrimaryKeyRelatedField(queryset=FloorVersion.objects.all())
     class Meta:
         model = NavigationEdge
-        fields = ('id', 'name', 'source_space', 'target_space', 'is_accessible', 'geometry', 'coordinate_system')
+        fields = ('id', 'name', 'source_space', 'target_space', 'floor_version', 'is_accessible', 'geometry', 'coordinate_system')
 
     def validate(self, attrs):
         source = attrs.get('source_space', getattr(self.instance, 'source_space', None))
         target = attrs.get('target_space', getattr(self.instance, 'target_space', None))
-        if source and target and source.floor_id != target.floor_id:
-            raise serializers.ValidationError('NavigationEdge solo conecta espacios del mismo plano; use VConn entre plantas.')
+        version = attrs.get('floor_version', getattr(self.instance, 'floor_version', None))
+        geometry = attrs.get('geometry', getattr(self.instance, 'geometry', None))
+        if source and target and source.floor_version_id != target.floor_version_id:
+            raise serializers.ValidationError('NavigationEdge solo conecta espacios de la misma versión; use VConn entre plantas.')
+        if version and source and source.floor_version_id != version.pk:
+            raise serializers.ValidationError({'floor_version': 'La arista y sus espacios deben pertenecer a la misma versión.'})
+        if version and geometry and not version.geometry.covers(geometry):
+            raise serializers.ValidationError({'geometry': 'La arista debe quedar dentro de la frontera de su versión de planta.'})
         return attrs
 
 
@@ -104,14 +127,16 @@ class PortalSerializer(LocalFrameSerializer):
 
     def validate(self, attrs):
         instance = self.instance
-        floor = attrs.get('floor', getattr(instance, 'floor', None))
+        version = attrs.get('floor_version', getattr(instance, 'floor_version', None))
         a = attrs.get('space_a', getattr(instance, 'space_a', None))
         b = attrs.get('space_b', getattr(instance, 'space_b', None))
-        if floor and a and b and (a.floor_id != floor.pk or b.floor_id != floor.pk or a.pk == b.pk):
-            raise serializers.ValidationError('Portal requiere dos espacios distintos de su misma planta.')
+        if version and a and b and (a.floor_version_id != version.pk or b.floor_version_id != version.pk or a.pk == b.pk):
+            raise serializers.ValidationError('Portal requiere dos espacios distintos de su misma versión de planta.')
         point = attrs.get('geometry', getattr(instance, 'geometry', None))
         if point and a and b and (not point.intersects(a.geometry) or not point.intersects(b.geometry)):
             raise serializers.ValidationError({'geometry': 'El punto debe tocar ambos espacios conectados.'})
+        if point and version and not version.geometry.covers(point):
+            raise serializers.ValidationError({'geometry': 'El portal debe quedar dentro de la frontera de su versión de planta.'})
         return attrs
 
 
@@ -126,6 +151,7 @@ class VConnSerializer(LocalFrameSerializer):
         current = self.instance
         next_vconn = attrs.get('vconn_next', getattr(current, 'vconn_next', None))
         space = attrs.get('space', getattr(current, 'space', None))
+        version = attrs.get('floor_version', getattr(current, 'floor_version', None))
         group_id = attrs.get('group_id', getattr(current, 'group_id', None))
         kind = attrs.get('type', getattr(current, 'type', None))
         if next_vconn and space:
@@ -133,9 +159,13 @@ class VConnSerializer(LocalFrameSerializer):
                 raise serializers.ValidationError({'vconn_next': 'La referencia debe ser recíproca.'})
             if next_vconn.space.floor_id == space.floor_id or next_vconn.group_id != group_id or next_vconn.type != kind:
                 raise serializers.ValidationError('El par debe compartir grupo/tipo y conectar plantas distintas.')
+        if space and version and space.floor_version_id != version.pk:
+            raise serializers.ValidationError({'floor_version': 'VConn y su espacio deben pertenecer a la misma versión.'})
         point = attrs.get('geometry', getattr(current, 'geometry', None))
         if point and space and not point.intersects(space.geometry):
             raise serializers.ValidationError({'geometry': 'El punto debe estar dentro de su espacio asociado.'})
+        if point and version and not version.geometry.covers(point):
+            raise serializers.ValidationError({'geometry': 'El punto debe quedar dentro de la frontera de su versión de planta.'})
         return attrs
 
 
