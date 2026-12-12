@@ -3,9 +3,10 @@ import json
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.urls import reverse
+from django.contrib.gis.geos import Point
 from rest_framework import status
 
-from maps.models import Campus, Space, NavigationEdge
+from maps.models import Building, Campus, Floor, FloorVersion, Space, NavigationEdge
 from .base import AuthenticatedAPITestCase
 from maps.patterns import (
     SpatialEntityFactory,
@@ -13,6 +14,8 @@ from maps.patterns import (
     CampusImportStep,
     BuildingImportStep,
     FloorImportStep,
+    SpaceImportStep,
+    NavigationEdgeImportStep,
 )
 
 class GeoSpatialPipelineTestCase(AuthenticatedAPITestCase):
@@ -43,13 +46,13 @@ class GeoSpatialPipelineTestCase(AuthenticatedAPITestCase):
                 {
                     "proposal_id": "TEST-001",
                     "name": "Aula Magna",
-                    "space_type": "CLASSROOM",
+                    "space_type": "ROOM",
                     "geometry": "POLYGON ((20 20, 20 40, 40 40, 40 20, 20 20))"
                 },
                 {
                     "proposal_id": "TEST-002",
                     "name": "Laboratorio de I+D",
-                    "space_type": "LABORATORY",
+                    "space_type": "CORRIDOR",
                     "geometry": "POLYGON ((40 20, 40 40, 70 40, 70 20, 40 20))"
                 }
             ],
@@ -79,12 +82,41 @@ class GeoSpatialPipelineTestCase(AuthenticatedAPITestCase):
         self.assertEqual(Space.objects.count(), 2)
         self.assertEqual(NavigationEdge.objects.count(), 1)
 
+        campus = Campus.objects.get(name="Campus de Pruebas QA")
+        floor = Floor.objects.get(building__campus=campus)
         aula_magna = Space.objects.get(name="Aula Magna")
         edge = NavigationEdge.objects.get()
+        self.assertEqual(floor.versions.count(), 1)
+        self.assertEqual(floor.active_version.version_number, 1)
+        self.assertEqual(floor.active_version.floor_id, floor.id)
+        self.assertEqual(FloorVersion._meta.get_field('geometry').srid, 0)
+        self.assertEqual(floor.active_version.geometry.geom_type, 'Polygon')
+        self.assertEqual(floor.active_version.geometry.coords[0][0], (10.0, 10.0))
+        self.assertEqual(aula_magna.floor_version_id, floor.active_version_id)
         self.assertEqual(edge.source_space, aula_magna)
         self.assertEqual(edge.target_space.name, "Laboratorio de I+D")
+        self.assertEqual(edge.floor_version_id, floor.active_version_id)
+        self.assertEqual(Campus._meta.get_field('geometry').srid, 0)
+        self.assertTrue(campus.geometry.covers(Point(0, 0)))
+        self.assertTrue(campus.geometry.covers(Point(200, 200)))
         self.assertEqual(aula_magna.geometry.geom_type, 'Polygon')
         self.assertEqual(len(aula_magna.geometry.coords[0]), 5)
+        self.assertEqual(aula_magna.space_type, "ROOM")
+
+    def test_import_rejects_unsupported_space_type_atomically(self):
+        self.sample_data['spaces'][1]['space_type'] = 'LABORATORY'
+        with open(self.test_json_path, 'w', encoding='utf-8') as f:
+            json.dump(self.sample_data, f)
+
+        with self.assertRaises(CommandError):
+            call_command('import_campus', self.test_json_path)
+
+        self.assertEqual(Campus.objects.count(), 0)
+        self.assertEqual(Building.objects.count(), 0)
+        self.assertEqual(Floor.objects.count(), 0)
+        self.assertEqual(FloorVersion.objects.count(), 0)
+        self.assertEqual(Space.objects.count(), 0)
+        self.assertEqual(NavigationEdge.objects.count(), 0)
 
     def test_imported_spaces_require_unique_proposal_ids(self):
         self.sample_data['spaces'][1]['proposal_id'] = self.sample_data['spaces'][0]['proposal_id']
@@ -95,7 +127,11 @@ class GeoSpatialPipelineTestCase(AuthenticatedAPITestCase):
             call_command('import_campus', self.test_json_path)
 
         self.assertEqual(Campus.objects.count(), 0)
+        self.assertEqual(Building.objects.count(), 0)
+        self.assertEqual(Floor.objects.count(), 0)
+        self.assertEqual(FloorVersion.objects.count(), 0)
         self.assertEqual(Space.objects.count(), 0)
+        self.assertEqual(NavigationEdge.objects.count(), 0)
 
     def test_factory_creates_explicit_entity_handlers(self):
         """Verifica que el factory expone un mecanismo explícito para crear handlers por tipo de entidad."""
@@ -104,6 +140,8 @@ class GeoSpatialPipelineTestCase(AuthenticatedAPITestCase):
         self.assertIsInstance(factory.create_handler('campus'), CampusImportStep)
         self.assertIsInstance(factory.create_handler('building'), BuildingImportStep)
         self.assertIsInstance(factory.create_handler('floor'), FloorImportStep)
+        self.assertIsInstance(factory.create_handler('spaces'), SpaceImportStep)
+        self.assertIsInstance(factory.create_handler('edges'), NavigationEdgeImportStep)
 
         with self.assertRaises(ValueError):
             factory.create_handler('unknown')
@@ -137,9 +175,12 @@ class GeoSpatialPipelineTestCase(AuthenticatedAPITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         
         data = response.json()
-        self.assertEqual(data[0]['geometry']['type'], 'Polygon')
-        self.assertEqual(data[0]['coordinate_system']['unit'], 'px')
-        self.assertIn('name', data[0])
+        self.assertEqual({space['name'] for space in data}, {"Aula Magna", "Laboratorio de I+D"})
+        aula = next(space for space in data if space['name'] == "Aula Magna")
+        floor = Floor.objects.get(building__name="Edificio Gamma")
+        self.assertEqual(aula['floor_version'], floor.active_version_id)
+        self.assertEqual(aula['geometry']['type'], 'Polygon')
+        self.assertEqual(aula['coordinate_system']['unit'], 'px')
 
     def test_extractor_rollback_on_corrupted_geometry(self):
         """
@@ -164,6 +205,9 @@ class GeoSpatialPipelineTestCase(AuthenticatedAPITestCase):
             # CONTROL DE CALIDAD: Aseguramos que la base de datos se mantiene virgen.
             # No debe haberse guardado absolutamente NADA del JSON, impidiendo datos corruptos parciales.
             self.assertEqual(Campus.objects.count(), 0)
+            self.assertEqual(Building.objects.count(), 0)
+            self.assertEqual(Floor.objects.count(), 0)
+            self.assertEqual(FloorVersion.objects.count(), 0)
             self.assertEqual(Space.objects.count(), 0)
             self.assertEqual(NavigationEdge.objects.count(), 0)
             
@@ -197,18 +241,29 @@ class GeoSpatialPipelineTestCase(AuthenticatedAPITestCase):
         from maps.factories import SpatialEntityFactory, BaseCreator
         
         # 1. Registrar una entidad ficticia al vuelo
+        registry = SpatialEntityFactory._registry
+        previous_creator = registry.get('mock_zone')
+
         @SpatialEntityFactory.register('mock_zone')
         class MockZoneCreator(BaseCreator):
             @staticmethod
             def execute_creation(**kwargs):
                 return "Entidad Extendida Exitosamente", True
 
+        def restore_registry():
+            if previous_creator is None:
+                registry.pop('mock_zone', None)
+            else:
+                registry['mock_zone'] = previous_creator
+
+        self.addCleanup(restore_registry)
+
         # 2. Invocar la creación sin haber tocado el core de la factoría
         result, created = SpatialEntityFactory.create('mock_zone')
         self.assertTrue(created)
         self.assertEqual(result, "Entidad Extendida Exitosamente")
 
-    def test_wkt_sql_injection_resilience(self):
+    def test_wkt_sql_payload_is_rejected_without_database_changes(self):
         """
         [SEGURIDAD]
         Verifica que intentos de inyección SQL dentro de la cadena WKT
@@ -219,7 +274,7 @@ class GeoSpatialPipelineTestCase(AuthenticatedAPITestCase):
         
         # Inyección SQL maliciosa dentro de un formato WKT aparentemente válido
         injection_data['campus']['geometry'] = (
-            "POLYGON ((-3.702 40.416, -3.704 40.416, -3.704 40.418, -3.702 40.418, -3.702 40.416)); "
+            "POLYGON ((10 10, 10 20, 20 20, 20 10, 10 10)); "
             "DROP TABLE maps_campus CASCADE; --"
         )
 
@@ -232,26 +287,34 @@ class GeoSpatialPipelineTestCase(AuthenticatedAPITestCase):
             
             # Comprobar que la base de datos no fue alterada ni la tabla eliminada
             self.assertEqual(Campus.objects.count(), 0)
+            self.assertEqual(Building.objects.count(), 0)
+            self.assertEqual(Floor.objects.count(), 0)
+            self.assertEqual(FloorVersion.objects.count(), 0)
+            self.assertEqual(Space.objects.count(), 0)
+            self.assertEqual(NavigationEdge.objects.count(), 0)
         finally:
             if os.path.exists(injection_json_path):
                 os.remove(injection_json_path)
 
-    def test_pipeline_handles_extreme_coordinate_boundaries(self):
-        """
-        [CASO LÍMITE]
-        Verifica el comportamiento del pipeline ante coordenadas geográficas fuera de rango
-        (Latitud > 90 o Longitud > 180) forzando el fallo antes del guardado.
-        """
-        out_of_bounds_json = 'campus_bounds_test.json'
-        bounds_data = self.sample_data.copy()
-        bounds_data['campus']['geometry'] = "POLYGON ((-200.0 95.0, -200.0 96.0, -190.0 96.0, -190.0 95.0, -200.0 95.0))"
+    def test_pipeline_rejects_negative_pixel_coordinates(self):
+        """Reject negative pixel coordinates in the local SRID 0 frame."""
+        negative_pixel_json = 'campus_negative_pixel_test.json'
+        invalid_data = json.loads(json.dumps(self.sample_data))
+        invalid_data['spaces'][0]['geometry'] = "POLYGON ((-1 20, -1 30, 10 30, 10 20, -1 20))"
 
-        with open(out_of_bounds_json, 'w', encoding='utf-8') as f:
-            json.dump(bounds_data, f)
+        with open(negative_pixel_json, 'w', encoding='utf-8') as f:
+            json.dump(invalid_data, f)
 
         try:
             with self.assertRaises(CommandError):
-                call_command('import_campus', out_of_bounds_json)
+                call_command('import_campus', negative_pixel_json)
+
+            self.assertEqual(Campus.objects.count(), 0)
+            self.assertEqual(Building.objects.count(), 0)
+            self.assertEqual(Floor.objects.count(), 0)
+            self.assertEqual(FloorVersion.objects.count(), 0)
+            self.assertEqual(Space.objects.count(), 0)
+            self.assertEqual(NavigationEdge.objects.count(), 0)
         finally:
-            if os.path.exists(out_of_bounds_json):
-                os.remove(out_of_bounds_json)
+            if os.path.exists(negative_pixel_json):
+                os.remove(negative_pixel_json)

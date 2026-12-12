@@ -83,17 +83,21 @@ class SpaceImportStep(SpatialImportStep):
             raise ValueError('Floor is required before importing spaces.')
 
         spaces_map = {}
+        allowed_space_types = {choice[0] for choice in Space.SPACE_TYPES}
         for space_data in payload.get('spaces', []):
             proposal_id = space_data['proposal_id']
             if not proposal_id:
                 raise ValueError('Every imported space must have a non-empty proposal_id.')
             if proposal_id in spaces_map:
                 raise ValueError(f'Duplicate proposal_id for imported space: {proposal_id}')
+            space_type = space_data['space_type']
+            if space_type not in allowed_space_types:
+                raise ValueError(f'Unsupported space_type for imported space: {space_type}')
 
             space = Space.objects.create(
                 floor_version=floor_version,
                 name=space_data['name'],
-                space_type=space_data['space_type'],
+                space_type=space_type,
                 geometry=ensure_valid_pixel_geometry(space_data['geometry'], 'space geometry'),
             )
             spaces_map[proposal_id] = space
