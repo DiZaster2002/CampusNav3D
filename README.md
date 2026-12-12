@@ -73,10 +73,12 @@ The backend runs two independent flows that meet only in the database.
 
 **Flow A: from a plan to spaces**
 
-1. `POST /api/plans/upload/` validates the file (size, extension, MIME type, content signature, duplicates) and stores a `SpatialPlan` in the `UPLOADED` state.
+1. `POST /api/plans/upload/` validates the file (size, extension, MIME type and content signature) and stores a `SpatialPlan` in the `UPLOADED` state. Reprocessing the same image or uploading a plan for the same object is allowed; its SHA-256 hash is retained for audit.
 2. A Celery task is queued and the API answers `202 Accepted` immediately.
 3. The task moves the plan through `PREPROCESSING` and `EXTRACTING`, calls the selected AI provider through its adapter, stores a proposal (see [Known limitations](#known-limitations), item 1) and sets the state to `REQUIRES_REVIEW`.
-4. A person approves (optionally sending a corrected proposal) or rejects the plan. Approval creates the `Space` records in a single transaction and sets the state to `APPROVED`.
+4. A person approves (optionally sending a corrected proposal) or rejects the plan. The reviewer, review time and notes are recorded on `SpatialPlan`. Approval creates the `Space` records in a single transaction and sets the state to `APPROVED`.
+
+Plans can be soft-deleted through `DELETE /api/plans/{id}/`. This hides them from the plan list while retaining their database record and uploaded image for audit; a plan that is the source of a `FloorVersion` cannot be physically deleted.
 
 **Flow B: from two spaces to a route**
 

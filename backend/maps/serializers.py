@@ -1,4 +1,3 @@
-import hashlib
 import os
 from rest_framework import serializers
 from django.contrib.contenttypes.models import ContentType
@@ -229,7 +228,6 @@ class SpatialPlanUploadSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         model_name = attrs.get('model_type').lower()
         target_id = attrs.get('target_id')
-        image = attrs.get('image')
 
         try:
             content_type = ContentType.objects.get(app_label='maps', model=model_name)
@@ -241,29 +239,7 @@ class SpatialPlanUploadSerializer(serializers.ModelSerializer):
         if not model_class.objects.filter(id=target_id).exists():
             raise serializers.ValidationError({"target_id": f"No existe un {model_name} con ID {target_id}."})
 
-        # VALIDACIÓN DE ENTIDAD ÚNICA: Comprobar si el objeto ya tiene plano asignado
-        if SpatialPlan.objects.filter(content_type=content_type, object_id=target_id).exists():
-            existing_plan = SpatialPlan.objects.get(content_type=content_type, object_id=target_id)
-            raise serializers.ValidationError({
-                "target_id": f"El objeto {model_name} con ID {target_id} ya tiene un plano asociado (Plano ID {existing_plan.id})."
-            })
-
         attrs['content_type'] = content_type
-
-        # DETECCIÓN DE DUPLICADOS: Calcular hash antes de guardar
-        if image:
-            hasher = hashlib.sha256()
-            for chunk in image.chunks():
-                hasher.update(chunk)
-            file_hash = hasher.hexdigest()
-
-            # Si el hash ya existe en la base de datos, rechazamos la petición limpiamente
-            if SpatialPlan.objects.filter(file_hash=file_hash).exists():
-                existing_plan = SpatialPlan.objects.get(file_hash=file_hash)
-                raise serializers.ValidationError({
-                    "image": f"Este archivo ya ha sido subido anteriormente. Puedes consultar su estado en /api/plans/{existing_plan.id}/status/"
-                })
-
         return attrs
 
     def create(self, validated_data):
@@ -280,12 +256,16 @@ class SpatialPlanApproveSerializer(serializers.Serializer):
         required=False,
         help_text="Datos vectoriales opcionalmente editados en el visor 2D/3D. Si no se envían, se usa plan.intermediate_proposal."
     )
+    review_notes = serializers.CharField(required=False, allow_blank=True, default="")
 
 class SpatialPlanListSerializer(serializers.ModelSerializer):
     """Serializador resumido para listar todos los planos registrados."""
     class Meta:
         model = SpatialPlan
-        fields = ['id', 'status', 'file_hash', 'error_log', 'created_at', 'updated_at']
+        fields = [
+            'id', 'status', 'file_hash', 'error_log', 'reviewed_by', 'reviewed_at',
+            'review_notes', 'deleted_at', 'deleted_by', 'created_at', 'updated_at',
+        ]
 
 
 class SpatialPlanStatusSerializer(serializers.ModelSerializer):
@@ -301,6 +281,11 @@ class SpatialPlanStatusSerializer(serializers.ModelSerializer):
             'intermediate_proposal', 
             'ai_metadata', 
             'error_log', 
+            'reviewed_by',
+            'reviewed_at',
+            'review_notes',
+            'deleted_at',
+            'deleted_by',
             'created_at',
             'updated_at'
         ]

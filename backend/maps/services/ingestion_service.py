@@ -27,6 +27,10 @@ class IngestionService:
             logger.error(f"SpatialPlan con ID {plan_id} no encontrado. Abortando procesamiento.")
             return None
 
+        if plan.is_deleted:
+            logger.info("SpatialPlan %s está marcado como borrado; se omite su procesamiento.", plan_id)
+            return plan
+
         mock_geometries = {
             "spaces": [
                 {

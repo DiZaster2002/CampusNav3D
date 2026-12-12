@@ -2,6 +2,7 @@ from django.db import transaction
 from django.db.models import Max
 from django.shortcuts import get_object_or_404
 from django.contrib.gis.geos import Polygon
+from django.utils import timezone
 
 from ..models import SpatialPlan, SpatialPlanStatus, Space, Floor, FloorVersion
 from ..geometry_utils import ensure_valid_pixel_geometry
@@ -12,12 +13,16 @@ class ApprovalService:
 
     @classmethod
     @transaction.atomic
-    def approve_plan(cls, plan_id: int, edited_draft_data: dict = None) -> tuple[SpatialPlan, list[int]]:
+    def approve_plan(cls, plan_id: int, edited_draft_data: dict = None, reviewed_by=None,
+                     review_notes: str = "") -> tuple[SpatialPlan, list[int]]:
         """
         Valida la propuesta, crea una FloorVersion con sus espacios y la activa
         junto con la aprobación del plan dentro de una transacción atómica.
         """
         plan = get_object_or_404(SpatialPlan, pk=plan_id)
+
+        if plan.is_deleted:
+            raise ValueError('Un plano marcado como borrado no puede aprobarse.')
 
         if plan.status != SpatialPlanStatus.REQUIRES_REVIEW:
             raise ValueError(f"El plano no se encuentra en estado REQUIRES_REVIEW (estado actual: {plan.status}).")
@@ -73,9 +78,15 @@ class ApprovalService:
                     raise ValueError(f"Error al crear el espacio '{space_info.get('name')}': {str(e)}")
 
         plan.status = SpatialPlanStatus.APPROVED
+        plan.reviewed_by = reviewed_by
+        plan.reviewed_at = timezone.now()
+        plan.review_notes = review_notes
         if edited_draft_data:
             plan.intermediate_proposal = edited_draft_data
-        plan.save(update_fields=['status', 'intermediate_proposal', 'updated_at'])
+        plan.save(update_fields=[
+            'status', 'reviewed_by', 'reviewed_at', 'review_notes',
+            'intermediate_proposal', 'updated_at',
+        ])
 
         target_obj.active_version = new_version
         target_obj.save(update_fields=['active_version'])

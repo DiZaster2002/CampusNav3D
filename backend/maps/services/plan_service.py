@@ -1,4 +1,5 @@
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from ..models import SpatialPlan, SpatialPlanStatus
 
 
@@ -21,15 +22,23 @@ class PlanService:
         return spatial_plan
 
     @staticmethod
-    def reject_plan(plan_id: int, reason: str = 'Sin motivo especificado') -> SpatialPlan:
+    def reject_plan(plan_id: int, reason: str = 'Sin motivo especificado', reviewed_by=None) -> SpatialPlan:
         """Rechaza un plano manualmente cuando se encuentra en revisión."""
         plan = get_object_or_404(SpatialPlan, pk=plan_id)
+
+        if plan.is_deleted:
+            raise ValueError('Un plano marcado como borrado no puede rechazarse.')
 
         if plan.status != SpatialPlanStatus.REQUIRES_REVIEW:
             raise ValueError(f"El plano no se puede rechazar en su estado actual ({plan.status}).")
 
         plan.status = SpatialPlanStatus.REJECTED
         plan.error_log = f"Rechazado manualmente: {reason}"
-        plan.save(update_fields=['status', 'error_log', 'updated_at'])
+        plan.reviewed_by = reviewed_by
+        plan.reviewed_at = timezone.now()
+        plan.review_notes = reason
+        plan.save(update_fields=[
+            'status', 'error_log', 'reviewed_by', 'reviewed_at', 'review_notes', 'updated_at',
+        ])
 
         return plan

@@ -192,11 +192,14 @@ class SpatialPlanApproveView(APIView):
         serializer.is_valid(raise_exception=True)
 
         edited_draft_data = serializer.validated_data.get('edited_draft_data')
+        review_notes = serializer.validated_data.get('review_notes', '')
 
         try:
             plan, created_spaces = ApprovalService.approve_plan(
                 plan_id=pk,
-                edited_draft_data=edited_draft_data
+                edited_draft_data=edited_draft_data,
+                reviewed_by=request.user,
+                review_notes=review_notes,
             )
             return Response({
                 "message": "Plano aprobado y entidades GIS creadas exitosamente.",
@@ -221,7 +224,7 @@ class SpatialPlanRejectView(APIView):
         reason = request.data.get('reason', 'Sin motivo especificado')
 
         try:
-            plan = PlanService.reject_plan(plan_id=pk, reason=reason)
+            plan = PlanService.reject_plan(plan_id=pk, reason=reason, reviewed_by=request.user)
             return Response({
                 "message": "Plano rechazado.",
                 "plan_id": plan.id,
@@ -238,7 +241,7 @@ class SpatialPlanListView(generics.ListAPIView):
     GET /api/plans/
     Devuelve la lista completa de planos registrados y sus estados actuales.
     """
-    queryset = SpatialPlan.objects.all().order_by('-created_at')
+    queryset = SpatialPlan.objects.filter(deleted_at__isnull=True).order_by('-created_at')
     serializer_class = SpatialPlanListSerializer
     permission_classes = [IsAuthenticated]
 
@@ -248,6 +251,11 @@ class SpatialPlanRetrieveView(generics.RetrieveAPIView):
     queryset = SpatialPlan.objects.all()
     serializer_class = SpatialPlanListSerializer
     permission_classes = [IsAuthenticated]
+
+    def delete(self, request, *args, **kwargs):
+        plan = self.get_object()
+        plan.mark_as_deleted(request.user)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class SpatialPlanStatusView(generics.RetrieveAPIView):

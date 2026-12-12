@@ -654,6 +654,23 @@ paths:
               schema:
                 $ref: '#/components/schemas/SpatialPlanList'
           description: ''
+    delete:
+      operationId: plans_destroy
+      description: Marca el plano como borrado lógico y conserva el registro y su archivo.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        required: true
+      tags:
+      - plans
+      security:
+      - cookieAuth: []
+      - tokenAuth: []
+      responses:
+        '204':
+          description: Plano marcado como borrado.
   /api/plans/{id}/approve/:
     post:
       operationId: plans_approve_create
@@ -1612,6 +1629,22 @@ components:
           type: string
           nullable: true
           description: Traza detallada del error si el estado es FAILED
+        reviewed_by:
+          type: integer
+          nullable: true
+        reviewed_at:
+          type: string
+          format: date-time
+          nullable: true
+        review_notes:
+          type: string
+        deleted_at:
+          type: string
+          format: date-time
+          nullable: true
+        deleted_by:
+          type: integer
+          nullable: true
         created_at:
           type: string
           format: date-time
@@ -1651,6 +1684,22 @@ components:
           type: string
           nullable: true
           description: Traza detallada del error si el estado es FAILED
+        reviewed_by:
+          type: integer
+          nullable: true
+        reviewed_at:
+          type: string
+          format: date-time
+          nullable: true
+        review_notes:
+          type: string
+        deleted_at:
+          type: string
+          format: date-time
+          nullable: true
+        deleted_by:
+          type: integer
+          nullable: true
         created_at:
           type: string
           format: date-time

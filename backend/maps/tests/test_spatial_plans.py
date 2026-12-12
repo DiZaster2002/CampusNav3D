@@ -103,8 +103,8 @@ class SpatialPlanUploadTests(AuthenticatedAPITestCase):
         self.assertEqual(res_bad_target.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn('target_id', res_bad_target.data)
 
-    def test_upload_duplicate_entity_prevention(self):
-        """1.3 Verifica que no se permita subir un segundo plano a una entidad que ya posee uno."""
+    def test_upload_multiple_plans_for_same_entity(self):
+        """Una entidad puede tener varios intentos de procesamiento conservados."""
         image1 = self._generate_dummy_image("plan1.png", color="green")
         data1 = {
             'image': image1,
@@ -114,7 +114,7 @@ class SpatialPlanUploadTests(AuthenticatedAPITestCase):
         res1 = self.client.post(self.upload_url, data1, format='multipart')
         self.assertEqual(res1.status_code, status.HTTP_202_ACCEPTED)
 
-        # Intento de re-asociar un nuevo plano a la misma planta
+        # Se vuelve a procesar la misma planta con una imagen diferente.
         image2 = self._generate_dummy_image("plan2.png", color="yellow")
         data2 = {
             'image': image2,
@@ -122,11 +122,15 @@ class SpatialPlanUploadTests(AuthenticatedAPITestCase):
             'target_id': self.floor.id
         }
         res2 = self.client.post(self.upload_url, data2, format='multipart')
-        self.assertEqual(res2.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn('target_id', res2.data)
+        self.assertEqual(res2.status_code, status.HTTP_202_ACCEPTED)
+        first_plan = SpatialPlan.objects.get(pk=res1.data['plan_id'])
+        second_plan = SpatialPlan.objects.get(pk=res2.data['plan_id'])
+        self.assertNotEqual(first_plan.pk, second_plan.pk)
+        self.assertEqual(first_plan.content_type, second_plan.content_type)
+        self.assertEqual(first_plan.object_id, second_plan.object_id)
 
-    def test_upload_duplicate_file_hash_prevention(self):
-        """1.4 Verifica el rechazo de archivos duplicados mediante el hash SHA-256."""
+    def test_upload_duplicate_file_hash_is_allowed_and_auditable(self):
+        """La misma imagen puede procesarse más de una vez y conserva el mismo hash."""
         # Creamos una segunda planta para aislar la prueba de duplicación de entidad
         floor2 = create_floor_with_version(
             name="Planta Alta",
@@ -149,7 +153,7 @@ class SpatialPlanUploadTests(AuthenticatedAPITestCase):
         res1 = self.client.post(self.upload_url, data1, format='multipart')
         self.assertEqual(res1.status_code, status.HTTP_202_ACCEPTED)
 
-        # Intentamos subir exactamente los mismos bytes a floor2
+        # Se procesan exactamente los mismos bytes en otra ejecución.
         file2 = SimpleUploadedFile("imagen1_renombrada.png", image_bytes, content_type="image/png")
         data2 = {
             'image': file2,
@@ -157,8 +161,12 @@ class SpatialPlanUploadTests(AuthenticatedAPITestCase):
             'target_id': floor2.id
         }
         res2 = self.client.post(self.upload_url, data2, format='multipart')
-        self.assertEqual(res2.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn('image', res2.data)
+        self.assertEqual(res2.status_code, status.HTTP_202_ACCEPTED)
+        first_plan = SpatialPlan.objects.get(pk=res1.data['plan_id'])
+        second_plan = SpatialPlan.objects.get(pk=res2.data['plan_id'])
+        self.assertNotEqual(first_plan.pk, second_plan.pk)
+        self.assertEqual(first_plan.file_hash, second_plan.file_hash)
+        self.assertEqual(SpatialPlan.objects.filter(file_hash=first_plan.file_hash).count(), 2)
 
 #    def test_reject_script_disguised_as_image(self):
 #        """
@@ -446,6 +454,27 @@ class SpatialPlanQueryTests(AuthenticatedAPITestCase):
         self.assertIn('file_hash', first_item)
         self.assertIn('created_at', first_item)
 
+    def test_soft_deleted_plan_is_hidden_from_list_but_available_for_audit(self):
+        detail_url = reverse('spatialplan-detail', kwargs={'pk': self.plan_requires_review.id})
+        delete_response = self.client.delete(detail_url)
+        self.assertEqual(delete_response.status_code, status.HTTP_204_NO_CONTENT)
+
+        self.plan_requires_review.refresh_from_db()
+        self.assertIsNotNone(self.plan_requires_review.deleted_at)
+        self.assertEqual(self.plan_requires_review.deleted_by_id, self.user.id)
+
+        list_response = self.client.get(reverse('spatialplan-list'))
+        listed_ids = {row['id'] for row in list_response.data}
+        self.assertNotIn(self.plan_requires_review.id, listed_ids)
+
+        detail_response = self.client.get(detail_url)
+        self.assertEqual(detail_response.status_code, status.HTTP_200_OK)
+        self.assertIsNotNone(detail_response.data['deleted_at'])
+
+        status_response = self.client.get(reverse('plan-status', kwargs={'pk': self.plan_requires_review.id}))
+        self.assertEqual(status_response.status_code, status.HTTP_200_OK)
+        self.assertIsNotNone(status_response.data['deleted_at'])
+
     def test_get_spatial_plan_by_id(self):
         url = reverse('spatialplan-detail', kwargs={'pk': self.plan_requires_review.id})
         response = self.client.get(url)
@@ -524,6 +553,8 @@ class SpatialPlanApproveTests(AuthenticatedAPITestCase):
         self.assertEqual(self.floor.active_version.version_number, 2)
         self.assertEqual(self.floor.active_version.source_plan_id, self.plan_review.id)
         self.assertTrue(self.floor.versions.filter(pk=previous_version_id).exists())
+        self.assertEqual(self.plan_review.reviewed_by_id, self.user.id)
+        self.assertIsNotNone(self.plan_review.reviewed_at)
 
         # Verificar que se crearon los 2 recintos asociados a la planta en PostGIS
         spaces = Space.objects.filter(floor_version=self.floor.active_version)
@@ -539,6 +570,7 @@ class SpatialPlanApproveTests(AuthenticatedAPITestCase):
         url = reverse('plan-approve', kwargs={'pk': self.plan_review.id})
         
         edited_payload = {
+            "review_notes": "Geometría revisada por el operador.",
             "edited_draft_data": {
                 "spaces": [
                     {
@@ -560,6 +592,9 @@ class SpatialPlanApproveTests(AuthenticatedAPITestCase):
         self.assertEqual(self.floor.active_version.version_number, 2)
         self.assertEqual(self.floor.active_version.source_plan_id, self.plan_review.id)
         self.assertTrue(self.floor.versions.filter(pk=previous_version_id).exists())
+        self.assertEqual(self.plan_review.reviewed_by_id, self.user.id)
+        self.assertEqual(self.plan_review.review_notes, "Geometría revisada por el operador.")
+        self.assertIsNotNone(self.plan_review.reviewed_at)
 
         # Solo debe existir 1 recinto con el nombre editado
         spaces = Space.objects.filter(floor_version=self.floor.active_version)
@@ -685,6 +720,9 @@ class SpatialPlanRejectTests(AuthenticatedAPITestCase):
         self.plan_review.refresh_from_db()
         self.assertEqual(self.plan_review.status, SpatialPlanStatus.REJECTED)
         self.assertIn(reason, str(self.plan_review.error_log))
+        self.assertEqual(self.plan_review.reviewed_by_id, self.user.id)
+        self.assertEqual(self.plan_review.review_notes, reason)
+        self.assertIsNotNone(self.plan_review.reviewed_at)
 
     def test_reject_plan_invalid_status(self):
         """5.2 Verifica error HTTP 400 al intentar rechazar un plano que ya está en estado APPROVED."""
