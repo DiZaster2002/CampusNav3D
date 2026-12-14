@@ -1,5 +1,6 @@
 from django.contrib import admin
-from .models import Campus, Building, Floor, FloorVersion, Space, NavigationEdge, Portal, VConn
+from django.utils import timezone
+from .models import Campus, Building, Floor, FloorVersion, Space, NavigationEdge, Portal, VConn, SpatialPlan
 
 
 @admin.register(Campus)
@@ -50,3 +51,27 @@ class PortalAdmin(admin.ModelAdmin):
 @admin.register(VConn)
 class VConnAdmin(admin.ModelAdmin):
     list_display = ('id', 'type', 'group_id', 'space', 'vconn_next', 'validation_status')
+
+
+@admin.register(SpatialPlan)
+class SpatialPlanAdmin(admin.ModelAdmin):
+    list_display = ('id', 'target_object', 'status', 'file_hash', 'reviewed_at', 'deleted_at', 'created_at')
+    list_filter = ('status', 'deleted_at', 'reviewed_at')
+    search_fields = ('file_hash', 'error_log', 'review_notes')
+    readonly_fields = ('file_hash', 'created_at', 'updated_at', 'reviewed_at', 'deleted_at', 'deleted_by')
+    actions = ('mark_selected_as_deleted',)
+
+    @admin.display(description='Objeto asociado')
+    def target_object(self, obj):
+        return obj.spatial_object
+
+    @admin.action(description='Marcar los planos seleccionados como borrados')
+    def mark_selected_as_deleted(self, request, queryset):
+        now = timezone.now()
+        queryset.filter(deleted_at__isnull=True).update(
+            deleted_at=now, deleted_by=request.user, updated_at=now,
+        )
+
+    def has_delete_permission(self, request, obj=None):
+        # Los registros se conservan para auditoría; solo se permite el borrado lógico.
+        return False

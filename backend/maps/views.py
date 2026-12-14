@@ -192,18 +192,26 @@ class SpatialPlanApproveView(APIView):
         serializer.is_valid(raise_exception=True)
 
         edited_draft_data = serializer.validated_data.get('edited_draft_data')
+        review_notes = serializer.validated_data.get('review_notes', '')
 
         try:
-            plan, created_spaces = ApprovalService.approve_plan(
+            plan, created_entities = ApprovalService.approve_plan(
                 plan_id=pk,
-                edited_draft_data=edited_draft_data
+                edited_draft_data=edited_draft_data,
+                reviewed_by=request.user,
+                review_notes=review_notes,
             )
             return Response({
                 "message": "Plano aprobado y entidades GIS creadas exitosamente.",
                 "plan_id": plan.id,
                 "status": plan.status,
-                "created_spaces_count": len(created_spaces),
-                "space_ids": created_spaces
+                "floor_version_id": created_entities['floor_version_id'],
+                "created_spaces_count": len(created_entities['space_ids']),
+                "space_ids": created_entities['space_ids'],
+                "created_portals_count": len(created_entities['portal_ids']),
+                "portal_ids": created_entities['portal_ids'],
+                "created_navigation_edges_count": len(created_entities['navigation_edge_ids']),
+                "navigation_edge_ids": created_entities['navigation_edge_ids'],
             }, status=status.HTTP_200_OK)
 
         except ValueError as e:
@@ -221,7 +229,7 @@ class SpatialPlanRejectView(APIView):
         reason = request.data.get('reason', 'Sin motivo especificado')
 
         try:
-            plan = PlanService.reject_plan(plan_id=pk, reason=reason)
+            plan = PlanService.reject_plan(plan_id=pk, reason=reason, reviewed_by=request.user)
             return Response({
                 "message": "Plano rechazado.",
                 "plan_id": plan.id,
@@ -238,7 +246,7 @@ class SpatialPlanListView(generics.ListAPIView):
     GET /api/plans/
     Devuelve la lista completa de planos registrados y sus estados actuales.
     """
-    queryset = SpatialPlan.objects.all().order_by('-created_at')
+    queryset = SpatialPlan.objects.filter(deleted_at__isnull=True).order_by('-created_at')
     serializer_class = SpatialPlanListSerializer
     permission_classes = [IsAuthenticated]
 
@@ -248,6 +256,11 @@ class SpatialPlanRetrieveView(generics.RetrieveAPIView):
     queryset = SpatialPlan.objects.all()
     serializer_class = SpatialPlanListSerializer
     permission_classes = [IsAuthenticated]
+
+    def delete(self, request, *args, **kwargs):
+        plan = self.get_object()
+        plan.mark_as_deleted(request.user)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class SpatialPlanStatusView(generics.RetrieveAPIView):

@@ -11,7 +11,7 @@ class FloorVersion(models.Model):
         help_text="Frontera de la planta en el marco local de píxeles de esta versión",
     )
     source_plan = models.ForeignKey(
-        'maps.SpatialPlan', null=True, blank=True, on_delete=models.SET_NULL,
+        'maps.SpatialPlan', null=True, blank=True, on_delete=models.PROTECT,
         related_name='created_floor_versions',
     )
     created_at = models.DateTimeField(auto_now_add=True)

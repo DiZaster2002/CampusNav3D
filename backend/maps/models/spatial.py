@@ -1,7 +1,9 @@
 import hashlib
+from django.conf import settings
 from django.contrib.gis.db import models
 from django.contrib.contenttypes.models import ContentType
 from django.contrib.contenttypes.fields import GenericForeignKey
+from django.utils import timezone
 
 from .base import SpatialComponent
 from .structure import Floor, FloorVersion
@@ -39,8 +41,12 @@ class SpatialPlan(models.Model):
         db_index=True
     )
 
-    # Control de Idempotencia (Evita procesar dos veces el mismo archivo exacto)
-    file_hash = models.CharField(max_length=64, unique=True, help_text="Hash SHA-256 del archivo")
+    # Huella de auditoría: permite identificar y consultar reprocesamientos del mismo archivo.
+    file_hash = models.CharField(
+        max_length=64,
+        db_index=True,
+        help_text="Hash SHA-256 del archivo para auditoría y búsqueda de reprocesamientos",
+    )
 
     # Frontera de Datos: Contrato intermedio guardado tras la validación de Pydantic
     intermediate_proposal = models.JSONField(blank=True, null=True, help_text="Esquema JSON normalizado de la propuesta")
@@ -52,16 +58,29 @@ class SpatialPlan(models.Model):
         help_text="Métricas de ejecución: {prompt, tokens_used, cost_usd, provider_name}"
     )
     error_log = models.TextField(blank=True, null=True, help_text="Traza detallada del error si el estado es FAILED")
+
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='reviewed_spatial_plans',
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    review_notes = models.TextField(blank=True, default="")
+    deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    deleted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='deleted_spatial_plans',
+    )
     
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
-        # Un objeto espacial (ej: una Planta concreta) solo puede tener UN plano activo asociado
-        unique_together = ('content_type', 'object_id')
+        indexes = [
+            models.Index(fields=('content_type', 'object_id'), name='spatialplan_target_idx'),
+        ]
 
     def save(self, *args, **kwargs):
-        """Idempotencia: Calcula el hash SHA-256 del archivo antes de guardarlo en disco/DB."""
+        """Calcula el hash SHA-256 del archivo para conservar su huella de auditoría."""
         if self.image and not self.file_hash:
             hasher = hashlib.sha256()
             for chunk in self.image.chunks():
@@ -75,6 +94,18 @@ class SpatialPlan(models.Model):
         if error_message:
             self.error_log = error_message
         self.save(update_fields=['status', 'error_log', 'updated_at'])
+
+    @property
+    def is_deleted(self) -> bool:
+        return self.deleted_at is not None
+
+    def mark_as_deleted(self, user=None):
+        """Marca el registro como eliminado sin borrar el plan ni su archivo."""
+        if self.deleted_at is None:
+            self.deleted_at = timezone.now()
+            self.deleted_by = user
+            self.save(update_fields=['deleted_at', 'deleted_by', 'updated_at'])
+        return self
 
     def __str__(self):
         return f"Plano de {self.spatial_object} - Estado: {self.status}"
