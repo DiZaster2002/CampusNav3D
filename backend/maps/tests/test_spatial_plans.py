@@ -11,9 +11,10 @@ from django.urls import reverse
 
 from rest_framework import status
 
-from maps.models import Campus, Building, Floor, SpatialPlan, SpatialPlanStatus, Space
+from maps.models import Campus, Building, Floor, NavigationEdge, Portal, SpatialPlan, SpatialPlanStatus, Space
 from .base import AuthenticatedAPITestCase, create_floor_with_version
 from maps.tasks import process_spatial_plan_task
+from maps.services import ApprovalService
 
 
 class SpatialPlanUploadTests(AuthenticatedAPITestCase):
@@ -330,6 +331,10 @@ class SpatialPlanTaskTests(TestCase):
         self.assertIsNotNone(self.plan.intermediate_proposal)
         self.assertIn('spaces', self.plan.intermediate_proposal)
         self.assertGreater(len(self.plan.intermediate_proposal['spaces']), 0)
+        self.assertIn('floor_boundary', self.plan.intermediate_proposal)
+        self.assertGreater(len(self.plan.intermediate_proposal['portals']), 0)
+        self.assertEqual(self.plan.intermediate_proposal['spaces'][0]['name'], 'Sala de Pruebas')
+        self.assertEqual(self.plan.intermediate_proposal['floor_boundary']['type'], 'Polygon')
 
         # Verificamos que se asignaron metadatos de IA
         self.assertIsNotNone(self.plan.ai_metadata)
@@ -516,20 +521,47 @@ class SpatialPlanApproveTests(AuthenticatedAPITestCase):
 
         # Propuesta válida generada previamente
         self.valid_proposal = {
+            "schema_version": "1.0",
+            "coordinate_space": {"type": "pixel", "origin": "top_left", "srid": 0},
+            "floor_boundary": {
+                "type": "Polygon",
+                "coordinates": [[[1, 1], [9, 1], [9, 9], [1, 9], [1, 1]]],
+            },
             "spaces": [
                 {
+                    "external_id": "space-1",
                     "name": "Aula 201",
-                    "type": "CLASSROOM",
-                    "coordinates": [[1.0, 1.0], [1.0, 4.0], [4.0, 4.0], [4.0, 1.0], [1.0, 1.0]]
+                    "space_type": "ROOM",
+                    "geometry": {"type": "Polygon", "coordinates": [[[1, 1], [4, 1], [4, 4], [1, 4], [1, 1]]]},
                 },
                 {
+                    "external_id": "space-2",
                     "name": "Pasillo Central",
-                    "type": "CORRIDOR",
-                    "coordinates": [[4.0, 1.0], [4.0, 4.0], [6.0, 4.0], [6.0, 1.0], [4.0, 1.0]]
+                    "space_type": "CORRIDOR",
+                    "geometry": {"type": "Polygon", "coordinates": [[[4, 1], [6, 1], [6, 4], [4, 4], [4, 1]]]},
+                }
+            ],
+            "portals": [
+                {
+                    "external_id": "door-aula-pasillo",
+                    "name": "Puerta Aula-Pasillo",
+                    "type": "DOOR",
+                    "geometry": {"type": "Point", "coordinates": [4.0, 2.5]},
+                    "space_a": "space-1",
+                    "space_b": "space-2",
+                }
+            ],
+            "navigation_edges": [
+                {
+                    "external_id": "edge-aula-pasillo",
+                    "name": "Aula-Pasillo",
+                    "source_space": "space-1",
+                    "target_space": "space-2",
+                    "geometry": {"type": "LineString", "coordinates": [[3.5, 2.5], [4.0, 2.5], [4.5, 2.5]]},
+                    "is_accessible": True,
                 }
             ]
         }
-
         self.plan_review = SpatialPlan.objects.create(
             content_type=self.floor_ct,
             object_id=self.floor.id,
@@ -555,6 +587,7 @@ class SpatialPlanApproveTests(AuthenticatedAPITestCase):
         self.assertTrue(self.floor.versions.filter(pk=previous_version_id).exists())
         self.assertEqual(self.plan_review.reviewed_by_id, self.user.id)
         self.assertIsNotNone(self.plan_review.reviewed_at)
+        self.assertEqual(response.data['floor_version_id'], self.floor.active_version_id)
 
         # Verificar que se crearon los 2 recintos asociados a la planta en PostGIS
         spaces = Space.objects.filter(floor_version=self.floor.active_version)
@@ -563,6 +596,8 @@ class SpatialPlanApproveTests(AuthenticatedAPITestCase):
         space_names = list(spaces.values_list('name', flat=True))
         self.assertIn("Aula 201", space_names)
         self.assertIn("Pasillo Central", space_names)
+        self.assertEqual(Portal.objects.filter(floor_version=self.floor.active_version).count(), 1)
+        self.assertEqual(NavigationEdge.objects.filter(floor_version=self.floor.active_version).count(), 1)
 
     def test_approve_plan_with_edited_draft_data(self):
         """4.2 Verifica que los datos editados por el usuario prevalecen sobre la propuesta original."""
@@ -572,13 +607,21 @@ class SpatialPlanApproveTests(AuthenticatedAPITestCase):
         edited_payload = {
             "review_notes": "Geometría revisada por el operador.",
             "edited_draft_data": {
+                "schema_version": "1.0",
+                "floor_boundary": {
+                    "type": "Polygon",
+                    "coordinates": [[[2, 2], [8, 2], [8, 8], [2, 8], [2, 2]]],
+                },
                 "spaces": [
                     {
+                        "external_id": "space-edited",
                         "name": "Laboratorio de Robótica (Editado)",
-                        "type": "LAB",
-                        "coordinates": [[1.0, 1.0], [1.0, 5.0], [5.0, 5.0], [5.0, 1.0], [1.0, 1.0]]
+                        "space_type": "ROOM",
+                        "geometry": {"type": "Polygon", "coordinates": [[[3, 3], [5, 3], [5, 5], [3, 5], [3, 3]]]},
                     }
-                ]
+                ],
+                "portals": [],
+                "navigation_edges": [],
             }
         }
 
@@ -591,6 +634,7 @@ class SpatialPlanApproveTests(AuthenticatedAPITestCase):
         self.assertNotEqual(self.floor.active_version_id, previous_version_id)
         self.assertEqual(self.floor.active_version.version_number, 2)
         self.assertEqual(self.floor.active_version.source_plan_id, self.plan_review.id)
+        self.assertTrue(self.floor.active_version.geometry.equals(Polygon(((2, 2), (8, 2), (8, 8), (2, 8), (2, 2)))))
         self.assertTrue(self.floor.versions.filter(pk=previous_version_id).exists())
         self.assertEqual(self.plan_review.reviewed_by_id, self.user.id)
         self.assertEqual(self.plan_review.review_notes, "Geometría revisada por el operador.")
@@ -600,6 +644,8 @@ class SpatialPlanApproveTests(AuthenticatedAPITestCase):
         spaces = Space.objects.filter(floor_version=self.floor.active_version)
         self.assertEqual(spaces.count(), 1)
         self.assertEqual(spaces.first().name, "Laboratorio de Robótica (Editado)")
+        self.assertEqual(Portal.objects.filter(floor_version=self.floor.active_version).count(), 0)
+        self.assertEqual(NavigationEdge.objects.filter(floor_version=self.floor.active_version).count(), 0)
 
     def test_approve_plan_invalid_status(self):
         """4.3 Verifica error HTTP 400 al intentar aprobar planos en estado UPLOADED o APPROVED."""
@@ -647,28 +693,77 @@ class SpatialPlanApproveTests(AuthenticatedAPITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
+    def test_approve_plan_rejects_space_outside_new_boundary_without_activation(self):
+        previous_version_id = self.floor.active_version_id
+        previous_version_count = self.floor.versions.count()
+        edited_proposal = {
+            "schema_version": "1.0",
+            "floor_boundary": {
+                "type": "Polygon",
+                "coordinates": [[[2, 2], [8, 2], [8, 8], [2, 8], [2, 2]]],
+            },
+            "spaces": [{
+                "external_id": "outside-space",
+                "name": "Espacio fuera",
+                "space_type": "ROOM",
+                "geometry": {"type": "Polygon", "coordinates": [[[1, 1], [4, 1], [4, 4], [1, 4], [1, 1]]]},
+            }],
+        }
+
+        response = self.client.post(
+            reverse('plan-approve', kwargs={'pk': self.plan_review.id}),
+            {'edited_draft_data': edited_proposal},
+            format='json',
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.plan_review.refresh_from_db()
+        self.floor.refresh_from_db()
+        self.assertEqual(self.plan_review.status, SpatialPlanStatus.REQUIRES_REVIEW)
+        self.assertEqual(self.floor.active_version_id, previous_version_id)
+        self.assertEqual(self.floor.versions.count(), previous_version_count)
+
     @patch('maps.models.Space.objects.create')
-    def test_approve_plan_atomic_transaction_rollback(self, mock_space_create):
-        """4.5 Verifica que un error a mitad de inserción haga rollback completo (0 espacios creados y estado intacto)."""
+    def test_approve_plan_keeps_failed_space_insert_inactive(self, mock_space_create):
+        """Si falla la creación de un espacio, conserva la versión candidata sin activarla."""
         # Forzamos que la primera creación de Space lance una excepción
         mock_space_create.side_effect = Exception("Fallo simulado en PostGIS/Database")
         previous_version_id = self.floor.active_version_id
         previous_version_count = self.floor.versions.count()
 
-        url = reverse('plan-approve', kwargs={'pk': self.plan_review.id})
-        
-        response = self.client.post(url, {}, format='json')
+        with self.assertRaisesRegex(Exception, "Fallo simulado en PostGIS/Database"):
+            ApprovalService.approve_plan(self.plan_review.id, reviewed_by=self.user)
 
-        # DRF debe retornar un código de error HTTP 500 o 400
-        self.assertIn(response.status_code, [status.HTTP_500_INTERNAL_SERVER_ERROR, status.HTTP_400_BAD_REQUEST])
-
-        # Verificación del Rollback: Estado intacto y cero espacios creados
+        # La candidata queda como historial; no se activa ni se aprueba el plan.
         self.plan_review.refresh_from_db()
         self.assertEqual(self.plan_review.status, SpatialPlanStatus.REQUIRES_REVIEW)
+        self.assertIsNone(self.plan_review.reviewed_at)
         self.floor.refresh_from_db()
         self.assertEqual(self.floor.active_version_id, previous_version_id)
-        self.assertEqual(self.floor.versions.count(), previous_version_count)
+        self.assertEqual(self.floor.versions.count(), previous_version_count + 1)
         self.assertEqual(Space.objects.filter(floor_version=self.floor.active_version).count(), 0)
+        candidate = self.floor.versions.exclude(pk=previous_version_id).get()
+        self.assertEqual(candidate.source_plan_id, self.plan_review.id)
+        self.assertEqual(Space.objects.filter(floor_version=candidate).count(), 0)
+
+    @patch('maps.models.Portal.objects.create', side_effect=Exception('Fallo al persistir portal'))
+    def test_approve_plan_keeps_spaces_as_inactive_history_when_portal_creation_fails(self, mock_portal_create):
+        previous_version_id = self.floor.active_version_id
+        previous_version_count = self.floor.versions.count()
+        with self.assertRaisesRegex(Exception, 'Fallo al persistir portal'):
+            ApprovalService.approve_plan(self.plan_review.id, reviewed_by=self.user)
+
+        self.plan_review.refresh_from_db()
+        self.floor.refresh_from_db()
+        self.assertEqual(self.plan_review.status, SpatialPlanStatus.REQUIRES_REVIEW)
+        self.assertIsNone(self.plan_review.reviewed_at)
+        self.assertEqual(self.floor.active_version_id, previous_version_id)
+        self.assertEqual(self.floor.versions.count(), previous_version_count + 1)
+        candidate = self.floor.versions.exclude(pk=previous_version_id).get()
+        self.assertEqual(candidate.source_plan_id, self.plan_review.id)
+        self.assertEqual(Space.objects.filter(floor_version=candidate).count(), 2)
+        self.assertEqual(Portal.objects.filter(floor_version=candidate).count(), 0)
+        self.assertEqual(NavigationEdge.objects.filter(floor_version=candidate).count(), 0)
 
 class SpatialPlanRejectTests(AuthenticatedAPITestCase):
     """Pruebas de integración para el rechazo manual de planos (POST /api/plans/<id>/reject/)."""
@@ -710,6 +805,14 @@ class SpatialPlanRejectTests(AuthenticatedAPITestCase):
 
     def test_reject_plan_success(self):
         """5.1 Verifica que un plano en REQUIRES_REVIEW pueda ser rechazado guardando la razón en error_log."""
+        active_version_id = self.floor1.active_version_id
+        version_count = self.floor1.versions.count()
+        Space.objects.create(
+            floor_version=self.floor1.active_version,
+            name='Espacio ya aprobado',
+            space_type='ROOM',
+            geometry=Polygon(((2, 2), (4, 2), (4, 4), (2, 4), (2, 2))),
+        )
         url = reverse('plan-reject', kwargs={'pk': self.plan_review.id})
         reason = "Ilegible: Las paredes de la zona este no están claras"
         
@@ -723,6 +826,10 @@ class SpatialPlanRejectTests(AuthenticatedAPITestCase):
         self.assertEqual(self.plan_review.reviewed_by_id, self.user.id)
         self.assertEqual(self.plan_review.review_notes, reason)
         self.assertIsNotNone(self.plan_review.reviewed_at)
+        self.floor1.refresh_from_db()
+        self.assertEqual(self.floor1.active_version_id, active_version_id)
+        self.assertEqual(self.floor1.versions.count(), version_count)
+        self.assertEqual(Space.objects.filter(floor_version_id=active_version_id).count(), 1)
 
     def test_reject_plan_invalid_status(self):
         """5.2 Verifica error HTTP 400 al intentar rechazar un plano que ya está en estado APPROVED."""

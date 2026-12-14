@@ -676,8 +676,9 @@ paths:
       operationId: plans_approve_create
       description: |-
         POST /api/plans//approve/
-        Convierte el draft_data (o la versión editada) en objetos GIS reales (Space)
-        y marca el plano como APPROVED.
+        Persiste una nueva versión de planta con espacios, portales y aristas; la activa
+        solo si todas las entidades se guardan correctamente. Si falla a mitad, conserva
+        lo persistido como versión histórica inactiva. Las VConn se crean manualmente.
       parameters:
       - in: path
         name: id
@@ -689,9 +690,22 @@ paths:
       security:
       - cookieAuth: []
       - tokenAuth: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SpatialPlanApprove'
       responses:
         '200':
-          description: No response body
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlanApprovalResponse'
+          description: Aprobación completada y versión activada.
+        '400':
+          description: Propuesta inválida o no aprobable.
+        '500':
+          description: Error de persistencia; lo ya guardado queda en una versión histórica inactiva.
   /api/plans/{id}/reject/:
     post:
       operationId: plans_reject_create
@@ -927,6 +941,191 @@ paths:
           description: No response body
 components:
   schemas:
+    SpatialPlanApprove:
+      type: object
+      properties:
+        edited_draft_data:
+          $ref: '#/components/schemas/FloorSpatialProposal'
+        review_notes:
+          type: string
+      additionalProperties: false
+    FloorSpatialProposal:
+      type: object
+      description: Propuesta completa de una planta en coordenadas locales de píxeles. Las VConn se crean manualmente.
+      properties:
+        schema_version:
+          type: string
+          enum: ['1.0']
+        coordinate_space:
+          type: object
+          properties:
+            type:
+              type: string
+              enum: [pixel]
+            origin:
+              type: string
+              enum: [top_left]
+            srid:
+              type: integer
+              enum: [0]
+        floor_boundary:
+          $ref: '#/components/schemas/LocalPolygon'
+        spaces:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/FloorSpaceProposal'
+        portals:
+          type: array
+          items:
+            $ref: '#/components/schemas/FloorPortalProposal'
+        navigation_edges:
+          type: array
+          items:
+            $ref: '#/components/schemas/FloorNavigationEdgeProposal'
+      required: [floor_boundary, spaces]
+      additionalProperties: false
+    LocalPolygon:
+      type: object
+      properties:
+        type:
+          type: string
+          enum: [Polygon]
+        coordinates:
+          type: array
+          items:
+            type: array
+            items:
+              type: array
+              minItems: 2
+              maxItems: 2
+              items:
+                type: number
+      required: [type, coordinates]
+      additionalProperties: false
+    LocalPoint:
+      type: object
+      properties:
+        type:
+          type: string
+          enum: [Point]
+        coordinates:
+          type: array
+          minItems: 2
+          maxItems: 2
+          items:
+            type: number
+      required: [type, coordinates]
+      additionalProperties: false
+    LocalLineString:
+      type: object
+      properties:
+        type:
+          type: string
+          enum: [LineString]
+        coordinates:
+          type: array
+          minItems: 2
+          items:
+            type: array
+            minItems: 2
+            maxItems: 2
+            items:
+              type: number
+      required: [type, coordinates]
+      additionalProperties: false
+    FloorSpaceProposal:
+      type: object
+      properties:
+        external_id:
+          type: string
+        name:
+          type: string
+        space_type:
+          type: string
+          enum: [ROOM, CORRIDOR, STAIRS, ELEVATOR, RESTROOM, RESTRICTED]
+        geometry:
+          $ref: '#/components/schemas/LocalPolygon'
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+          nullable: true
+        metadata:
+          type: object
+      required: [external_id, geometry]
+      additionalProperties: false
+    FloorPortalProposal:
+      type: object
+      properties:
+        external_id:
+          type: string
+        name:
+          type: string
+        type:
+          type: string
+          enum: [DOOR, VIRTUAL]
+        geometry:
+          $ref: '#/components/schemas/LocalPoint'
+        space_a:
+          type: string
+        space_b:
+          type: string
+        confidence:
+          type: number
+          minimum: 0
+          maximum: 1
+          nullable: true
+        metadata:
+          type: object
+      required: [external_id, geometry, space_a, space_b]
+      additionalProperties: false
+    FloorNavigationEdgeProposal:
+      type: object
+      properties:
+        external_id:
+          type: string
+        name:
+          type: string
+        source_space:
+          type: string
+        target_space:
+          type: string
+        geometry:
+          $ref: '#/components/schemas/LocalLineString'
+        is_accessible:
+          type: boolean
+      required: [external_id, source_space, target_space, geometry]
+      additionalProperties: false
+    PlanApprovalResponse:
+      type: object
+      properties:
+        message:
+          type: string
+        plan_id:
+          type: integer
+        status:
+          type: string
+        floor_version_id:
+          type: integer
+        created_spaces_count:
+          type: integer
+        space_ids:
+          type: array
+          items:
+            type: integer
+        created_portals_count:
+          type: integer
+        portal_ids:
+          type: array
+          items:
+            type: integer
+        created_navigation_edges_count:
+          type: integer
+        navigation_edge_ids:
+          type: array
+          items:
+            type: integer
     AuthToken:
       type: object
       properties:

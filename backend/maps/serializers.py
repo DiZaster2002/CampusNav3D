@@ -2,8 +2,10 @@ import os
 from rest_framework import serializers
 from django.contrib.contenttypes.models import ContentType
 from django.conf import settings
+from pydantic import ValidationError as PydanticValidationError
 from .models import Campus, Building, Floor, FloorVersion, Space, NavigationEdge, Portal, VConn, SpatialPlan
 from .geometry_utils import CustomGeometryField
+from .schemas import FloorSpatialProposal
 
 # Extensiones y tipos MIME autorizados para planos espaciales
 ALLOWED_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.pdf', '.dxf', '.geojson', '.json']
@@ -251,12 +253,18 @@ class SpatialPlanUploadSerializer(serializers.ModelSerializer):
         return SpatialPlan.objects.create(**validated_data)
 
 class SpatialPlanApproveSerializer(serializers.Serializer):
-    """Serializador para aprobar y persistir los datos vectoriales generados."""
+    """Serializador para aprobar una propuesta espacial completa y revisada."""
     edited_draft_data = serializers.JSONField(
         required=False,
-        help_text="Datos vectoriales opcionalmente editados en el visor 2D/3D. Si no se envían, se usa plan.intermediate_proposal."
+        help_text="Instantánea completa editada: frontera, espacios, portales y aristas. Las VConn se crean manualmente."
     )
     review_notes = serializers.CharField(required=False, allow_blank=True, default="")
+
+    def validate_edited_draft_data(self, value):
+        try:
+            return FloorSpatialProposal.model_validate(value).model_dump(mode='json')
+        except PydanticValidationError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
 
 class SpatialPlanListSerializer(serializers.ModelSerializer):
     """Serializador resumido para listar todos los planos registrados."""

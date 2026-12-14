@@ -32,13 +32,21 @@ class ServiceLayerTestCase(TestCase):
         self.floor_ct = ContentType.objects.get_for_model(Floor)
 
         self.valid_proposal = {
+            "schema_version": "1.0",
+            "floor_boundary": {
+                "type": "Polygon",
+                "coordinates": [[[1, 1], [9, 1], [9, 9], [1, 9], [1, 1]]],
+            },
             "spaces": [
                 {
+                    "external_id": "space-service-1",
                     "name": "Despacho S1",
-                    "type": "OFFICE",
-                    "coordinates": [[1.0, 1.0], [1.0, 3.0], [3.0, 3.0], [3.0, 1.0], [1.0, 1.0]]
+                    "space_type": "ROOM",
+                    "geometry": {"type": "Polygon", "coordinates": [[[1, 1], [3, 1], [3, 3], [1, 3], [1, 1]]]},
                 }
-            ]
+            ],
+            "portals": [],
+            "navigation_edges": [],
         }
 
     # -------------------------------------------------------------------------
@@ -95,10 +103,12 @@ class ServiceLayerTestCase(TestCase):
         )
         previous_version_id = self.floor.active_version_id
 
-        approved_plan, created_spaces = ApprovalService.approve_plan(plan_review.id)
+        approved_plan, created_entities = ApprovalService.approve_plan(plan_review.id)
 
         self.assertEqual(approved_plan.status, SpatialPlanStatus.APPROVED)
-        self.assertEqual(len(created_spaces), 1)
+        self.assertEqual(len(created_entities['space_ids']), 1)
+        self.assertEqual(created_entities['portal_ids'], [])
+        self.assertEqual(created_entities['navigation_edge_ids'], [])
         self.floor.refresh_from_db()
         self.assertNotEqual(self.floor.active_version_id, previous_version_id)
         self.assertEqual(self.floor.active_version.version_number, 2)
@@ -121,6 +131,27 @@ class ServiceLayerTestCase(TestCase):
 
         with self.assertRaises(ValueError):
             ApprovalService.approve_plan(plan_empty.id)
+
+    def test_approval_service_can_create_first_version_from_complete_proposal(self):
+        floor_without_version = Floor.objects.create(
+            building=self.building,
+            name='Planta sin versión',
+            level=2,
+        )
+        plan = SpatialPlan.objects.create(
+            content_type=self.floor_ct,
+            object_id=floor_without_version.id,
+            status=SpatialPlanStatus.REQUIRES_REVIEW,
+            file_hash='hash_first_floor_version',
+            intermediate_proposal=self.valid_proposal,
+        )
+
+        _, created_entities = ApprovalService.approve_plan(plan.id)
+
+        floor_without_version.refresh_from_db()
+        self.assertEqual(floor_without_version.active_version.version_number, 1)
+        self.assertEqual(floor_without_version.active_version.source_plan_id, plan.id)
+        self.assertEqual(created_entities['floor_version_id'], floor_without_version.active_version_id)
 
     # -------------------------------------------------------------------------
     # IngestionService Tests

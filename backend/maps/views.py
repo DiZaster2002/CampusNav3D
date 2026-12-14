@@ -195,7 +195,7 @@ class SpatialPlanApproveView(APIView):
         review_notes = serializer.validated_data.get('review_notes', '')
 
         try:
-            plan, created_spaces = ApprovalService.approve_plan(
+            plan, created_entities = ApprovalService.approve_plan(
                 plan_id=pk,
                 edited_draft_data=edited_draft_data,
                 reviewed_by=request.user,
@@ -205,8 +205,13 @@ class SpatialPlanApproveView(APIView):
                 "message": "Plano aprobado y entidades GIS creadas exitosamente.",
                 "plan_id": plan.id,
                 "status": plan.status,
-                "created_spaces_count": len(created_spaces),
-                "space_ids": created_spaces
+                "floor_version_id": created_entities['floor_version_id'],
+                "created_spaces_count": len(created_entities['space_ids']),
+                "space_ids": created_entities['space_ids'],
+                "created_portals_count": len(created_entities['portal_ids']),
+                "portal_ids": created_entities['portal_ids'],
+                "created_navigation_edges_count": len(created_entities['navigation_edge_ids']),
+                "navigation_edge_ids": created_entities['navigation_edge_ids'],
             }, status=status.HTTP_200_OK)
 
         except ValueError as e:

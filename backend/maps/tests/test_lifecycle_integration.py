@@ -51,18 +51,27 @@ class SpatialPlanLifecycleIntegrationTestCase(AuthenticatedAPITestCase):
         )
 
         self.sample_proposal = {
+            "schema_version": "1.0",
+            "floor_boundary": {
+                "type": "Polygon",
+                "coordinates": [[[0, 0], [100, 0], [100, 100], [0, 100], [0, 0]]],
+            },
             "spaces": [
                 {
+                    "external_id": "space-integration-1",
                     "name": "Aula 101 Integration",
-                    "type": "CLASSROOM",
-                    "coordinates": [[1.0, 1.0], [1.0, 5.0], [5.0, 5.0], [5.0, 1.0], [1.0, 1.0]]
+                    "space_type": "ROOM",
+                    "geometry": {"type": "Polygon", "coordinates": [[[1, 1], [5, 1], [5, 5], [1, 5], [1, 1]]]},
                 }
-            ]
+            ],
+            "portals": [],
+            "navigation_edges": [],
         }
 
     def test_full_spatial_plan_lifecycle_approval(self):
         """Flujo feliz completo: Subida -> Celery Eager -> Estado -> Aprobación -> Persistencia GIS."""
         previous_version_id = self.floor.active_version_id
+        previous_version_count = self.floor.versions.count()
         # STEP 1: Subida de plano (POST /api/plans/upload/)
         upload_url = reverse('plan-upload')
         upload_payload = {
@@ -84,6 +93,12 @@ class SpatialPlanLifecycleIntegrationTestCase(AuthenticatedAPITestCase):
         self.assertEqual(status_response.status_code, status.HTTP_200_OK)
         self.assertEqual(status_response.data['status'], SpatialPlanStatus.REQUIRES_REVIEW)
         self.assertIsNotNone(status_response.data.get('intermediate_proposal'))
+        self.floor.refresh_from_db()
+        self.assertEqual(self.floor.active_version_id, previous_version_id)
+        self.assertEqual(self.floor.versions.count(), previous_version_count)
+        pending_spaces_response = self.client.get(reverse('space-list'), {'floor_id': self.floor.id})
+        self.assertEqual(pending_spaces_response.status_code, status.HTTP_200_OK)
+        self.assertNotIn('Sala de Pruebas', {space['name'] for space in pending_spaces_response.data})
 
         # STEP 3: Aprobación del plano (POST /api/plans//approve/)
         approve_url = reverse('plan-approve', kwargs={'pk': plan_id})
@@ -100,6 +115,7 @@ class SpatialPlanLifecycleIntegrationTestCase(AuthenticatedAPITestCase):
         self.floor.refresh_from_db()
         self.assertNotEqual(self.floor.active_version_id, previous_version_id)
         self.assertEqual(self.floor.active_version.source_plan_id, plan.id)
+        self.assertEqual(approve_response.data['floor_version_id'], self.floor.active_version_id)
         self.assertTrue(self.floor.versions.filter(pk=previous_version_id).exists())
         self.assertTrue(Space.objects.filter(
             floor_version=self.floor.active_version,
@@ -108,6 +124,14 @@ class SpatialPlanLifecycleIntegrationTestCase(AuthenticatedAPITestCase):
 
     def test_full_spatial_plan_lifecycle_rejection(self):
         """Flujo alternativo: Subida -> Celery Eager -> Estado -> Rechazo -> Sin cambios en GIS."""
+        existing_space = Space.objects.create(
+            floor_version=self.floor.active_version,
+            name='Espacio anterior activo',
+            space_type='ROOM',
+            geometry=Polygon(((10, 10), (20, 10), (20, 20), (10, 20), (10, 10))),
+        )
+        previous_version_id = self.floor.active_version_id
+        previous_version_count = self.floor.versions.count()
         # STEP 1: Subida de plano
         upload_url = reverse('plan-upload')
         upload_payload = {
@@ -136,6 +160,11 @@ class SpatialPlanLifecycleIntegrationTestCase(AuthenticatedAPITestCase):
         plan = SpatialPlan.objects.get(id=plan_id)
         self.assertEqual(plan.status, SpatialPlanStatus.REJECTED)
         self.assertIn(rejection_reason, str(plan.error_log))
+        self.floor.refresh_from_db()
+        self.assertEqual(self.floor.active_version_id, previous_version_id)
+        self.assertEqual(self.floor.versions.count(), previous_version_count)
+        visible_spaces = self.client.get(reverse('space-list'), {'floor_id': self.floor.id}).data
+        self.assertEqual({space['id'] for space in visible_spaces}, {existing_space.id})
         
-        # Garantizar que no se insertó ninguna entidad en PostGIS tras el rechazo
-        self.assertFalse(Space.objects.filter(floor_version__floor=self.floor).exists())
+        # Se conserva el modelo anterior y no se insertan espacios de la propuesta rechazada.
+        self.assertEqual(Space.objects.filter(floor_version__floor=self.floor).count(), 1)
