@@ -65,6 +65,10 @@ class MapsAPITestCase(AuthenticatedAPITestCase):
             floor_version=cls.historical_version, name="Espacio histórico", space_type="ROOM",
             geometry=Polygon(((55, 15), (55, 30), (70, 30), (70, 15), (55, 15)))
         )
+        cls.historical_space_2 = Space.objects.create(
+            floor_version=cls.historical_version, name="Pasillo histórico", space_type="CORRIDOR",
+            geometry=Polygon(((72, 15), (72, 30), (85, 30), (85, 15), (72, 15)))
+        )
         cls.other_floor = create_floor_with_version(
             building=cls.other_building, level=1, name="Primera Planta Norte",
             geometry=Polygon(((10, 10), (10, 90), (90, 90), (90, 10), (10, 10)))
@@ -106,6 +110,14 @@ class MapsAPITestCase(AuthenticatedAPITestCase):
             name="Conexión aula-laboratorio norte", source_space=cls.other_space, target_space=cls.other_space_2,
             floor_version=cls.other_floor.active_version,
             geometry=LineString((15, 20), (30, 20)), is_accessible=False
+        )
+        cls.historical_edge = NavigationEdge.objects.create(
+            name="Conexión histórica",
+            source_space=cls.historical_space,
+            target_space=cls.historical_space_2,
+            floor_version=cls.historical_version,
+            geometry=LineString((60, 20), (78, 20)),
+            is_accessible=True,
         )
 
     # -------------------------------------------------------------------------
@@ -201,6 +213,38 @@ class MapsAPITestCase(AuthenticatedAPITestCase):
         data = response.json()
         self.assertEqual({space['id'] for space in data}, {self.space_1.id, self.space_2.id})
 
+    def test_spaces_can_be_read_from_a_historical_version(self):
+        response = self.client.get(reverse('space-list'), {'floor_version_id': self.historical_version.id})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            {space['id'] for space in response.data},
+            {self.historical_space.id, self.historical_space_2.id},
+        )
+        self.floor.refresh_from_db()
+        self.assertEqual(self.floor.active_version_id, self.floor.active_version.pk)
+
+    def test_api_rejects_creating_space_in_a_historical_version(self):
+        response = self.client.post(reverse('space-list'), {
+            'name': 'Nuevo espacio histórico',
+            'space_type': 'ROOM',
+            'floor_version': self.historical_version.id,
+            'geometry': {
+                'type': 'Polygon',
+                'coordinates': [[[55, 15], [55, 25], [65, 25], [65, 15], [55, 15]]],
+            },
+        }, format='json')
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_historical_version_must_belong_to_requested_floor(self):
+        response = self.client.get(
+            reverse('space-list'),
+            {'floor_id': self.other_floor.id, 'floor_version_id': self.historical_version.id},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
     def test_spaces_filtering_by_other_floor(self):
         response = self.client.get(reverse('space-list'), {'floor_id': self.second_floor.id})
 
@@ -212,6 +256,31 @@ class MapsAPITestCase(AuthenticatedAPITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.data, [])
+
+    def test_floor_version_history_and_detail_are_read_only(self):
+        history_response = self.client.get(reverse('floor-version-list', kwargs={'floor_pk': self.floor.id}))
+        detail_response = self.client.get(reverse('floor-version-detail', kwargs={
+            'floor_pk': self.floor.id, 'version_pk': self.historical_version.id,
+        }))
+
+        self.assertEqual(history_response.status_code, status.HTTP_200_OK)
+        self.assertEqual({item['id'] for item in history_response.data}, {
+            self.floor.active_version_id, self.historical_version.id,
+        })
+        self.assertEqual(detail_response.status_code, status.HTTP_200_OK)
+        self.assertEqual(detail_response.data['id'], self.historical_version.id)
+        self.assertEqual(detail_response.data['version_number'], self.historical_version.version_number)
+        self.assertEqual(detail_response.data['source_plan'], None)
+        self.floor.refresh_from_db()
+        self.assertEqual(self.floor.active_version_id, self.floor.active_version.pk)
+
+    def test_floor_response_identifies_active_version(self):
+        response = self.client.get(reverse('floor-detail', kwargs={'pk': self.floor.id}))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data['active_version']['id'], self.floor.active_version_id)
+        self.assertEqual(response.data['active_version']['version_number'], self.floor.active_version.version_number)
+        self.assertEqual(response.data['geometry']['type'], 'Polygon')
 
     # -------------------------------------------------------------------------
     # Pruebas de NavigationEdge Endpoints
@@ -233,3 +302,14 @@ class MapsAPITestCase(AuthenticatedAPITestCase):
         self.assertEqual(records[self.edge_2.id]['source_space'], self.space_3.id)
         self.assertEqual(records[self.edge_2.id]['target_space'], self.space_4.id)
         self.assertEqual(records[self.edge_3.id]['floor_version'], self.other_floor.active_version_id)
+
+    def test_navigation_edges_use_active_version_or_explicit_historical_version(self):
+        active_response = self.client.get(reverse('navigationedge-list'))
+        historical_response = self.client.get(
+            reverse('navigationedge-list'), {'floor_version_id': self.historical_version.id},
+        )
+
+        self.assertEqual(active_response.status_code, status.HTTP_200_OK)
+        self.assertNotIn(self.historical_edge.id, {edge['id'] for edge in active_response.data})
+        self.assertEqual(historical_response.status_code, status.HTTP_200_OK)
+        self.assertEqual({edge['id'] for edge in historical_response.data}, {self.historical_edge.id})

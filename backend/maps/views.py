@@ -1,4 +1,5 @@
 from rest_framework import viewsets, status, generics
+from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 from rest_framework.parsers import MultiPartParser, FormParser
 from rest_framework.views import APIView
@@ -8,11 +9,12 @@ from django.db import transaction
 from django.db.models import F
 from uuid import UUID, uuid4
 
-from .models import Campus, Building, Floor, Space, NavigationEdge, Portal, VConn, SpatialPlan
+from .models import Campus, Building, Floor, FloorVersion, Space, NavigationEdge, Portal, VConn, SpatialPlan
 from .serializers import (
     CampusSerializer,
     BuildingSerializer,
     FloorSerializer,
+    FloorVersionSerializer,
     SpaceSerializer,
     NavigationEdgeSerializer,
     PortalSerializer,
@@ -49,43 +51,112 @@ class BuildingViewSet(viewsets.ModelViewSet):
 
 
 class FloorViewSet(viewsets.ModelViewSet):
-    queryset = Floor.objects.all()
+    queryset = Floor.objects.select_related('active_version__source_plan')
     serializer_class = FloorSerializer
     permission_classes = [IsAuthenticatedOrReadOnly]
 
 
-class SpaceViewSet(viewsets.ModelViewSet):
+class FloorVersionListView(generics.ListAPIView):
+    """GET /floors/{floor_id}/versions/ devuelve el historial de una planta."""
+    serializer_class = FloorVersionSerializer
+    permission_classes = [IsAuthenticatedOrReadOnly]
+
+    def get_queryset(self):
+        if not Floor.objects.filter(pk=self.kwargs['floor_pk']).exists():
+            raise NotFound('No existe la planta solicitada.')
+        return FloorVersion.objects.filter(floor_id=self.kwargs['floor_pk']).select_related('floor', 'source_plan')
+
+
+class FloorVersionDetailView(generics.RetrieveAPIView):
+    """GET /floors/{floor_id}/versions/{version_id}/ consulta una versión histórica o activa."""
+    serializer_class = FloorVersionSerializer
+    permission_classes = [IsAuthenticatedOrReadOnly]
+    lookup_url_kwarg = 'version_pk'
+
+    def get_queryset(self):
+        return FloorVersion.objects.filter(floor_id=self.kwargs['floor_pk']).select_related('floor', 'source_plan')
+
+
+class FloorVersionQueryMixin:
+    """Por defecto limita la respuesta a versiones activas; acepta un ID histórico explícito para lectura."""
+    def filter_floor_versions(self, queryset):
+        version_id = self.request.query_params.get('floor_version_id')
+        floor_id = self.request.query_params.get('floor_id')
+        if version_id is not None:
+            try:
+                version_id = int(version_id)
+            except (TypeError, ValueError) as exc:
+                raise ValidationError({'floor_version_id': 'Debe ser un identificador numérico.'}) from exc
+            version = FloorVersion.objects.filter(pk=version_id).first()
+            if version is None:
+                raise NotFound('No existe la versión de planta solicitada.')
+            if floor_id is not None and str(version.floor_id) != str(floor_id):
+                raise ValidationError({'floor_version_id': 'La versión no pertenece a la planta indicada.'})
+            return queryset.filter(floor_version_id=version_id)
+
+        queryset = queryset.filter(floor_version__floor__active_version_id=F('floor_version_id'))
+        if floor_id is not None:
+            queryset = queryset.filter(floor_version__floor_id=floor_id)
+        return queryset
+
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        if request.method not in ('GET', 'HEAD', 'OPTIONS'):
+            version_id = request.query_params.get('floor_version_id')
+            if version_id is not None:
+                try:
+                    version_id = int(version_id)
+                except (TypeError, ValueError) as exc:
+                    raise ValidationError({'floor_version_id': 'Debe ser un identificador numérico.'}) from exc
+                version = FloorVersion.objects.filter(pk=version_id).first()
+                if version is None:
+                    raise NotFound('No existe la versión de planta solicitada.')
+                if version.floor.active_version_id != version.pk:
+                    raise ValidationError({'floor_version_id': 'Las versiones históricas solo se pueden consultar.'})
+
+
+class SpaceViewSet(FloorVersionQueryMixin, viewsets.ModelViewSet):
     queryset = Space.objects.all()
     serializer_class = SpaceSerializer
     permission_classes = [IsAuthenticatedOrReadOnly]
 
     def get_queryset(self):
-        # La API de navegación representa el modelo aprobado actualmente activo.
-        queryset = super().get_queryset().filter(
-            floor_version__floor__active_version_id=F('floor_version_id')
-        )
-        floor_id = self.request.query_params.get('floor_id')
-        if floor_id is not None:
-            queryset = queryset.filter(floor_version__floor_id=floor_id)
-        return queryset
+        return self.filter_floor_versions(super().get_queryset())
 
 
-class NavigationEdgeViewSet(viewsets.ModelViewSet):
-    queryset = NavigationEdge.objects.all()
+class NavigationEdgeViewSet(FloorVersionQueryMixin, viewsets.ModelViewSet):
+    queryset = NavigationEdge.objects.select_related('floor_version__floor', 'source_space', 'target_space')
     serializer_class = NavigationEdgeSerializer
     permission_classes = [IsAuthenticatedOrReadOnly]
 
+    def get_queryset(self):
+        return self.filter_floor_versions(super().get_queryset())
 
-class PortalViewSet(viewsets.ModelViewSet):
+
+class PortalViewSet(FloorVersionQueryMixin, viewsets.ModelViewSet):
     queryset = Portal.objects.select_related('floor_version__floor', 'space_a', 'space_b')
     serializer_class = PortalSerializer
     permission_classes = [IsAuthenticatedOrReadOnly]
 
+    def get_queryset(self):
+        return self.filter_floor_versions(super().get_queryset())
 
-class VConnViewSet(viewsets.ModelViewSet):
+
+class VConnViewSet(FloorVersionQueryMixin, viewsets.ModelViewSet):
     queryset = VConn.objects.select_related('space', 'vconn_next')
     serializer_class = VConnSerializer
     permission_classes = [IsAuthenticatedOrReadOnly]
+
+    def get_queryset(self):
+        queryset = super().get_queryset()
+        version_id = self.request.query_params.get('floor_version_id')
+        if version_id is None:
+            queryset = queryset.filter(
+                floor_version__floor__active_version_id=F('floor_version_id'),
+                vconn_next__floor_version__floor__active_version_id=F('vconn_next__floor_version_id'),
+                vconn_next__isnull=False,
+            )
+        return self.filter_floor_versions(queryset)
 
     def create(self, request, *args, **kwargs):
         return Response({'detail': 'Cree los dos extremos mediante /vconns/create-pair/ para preservar la reciprocidad.'},
@@ -102,6 +173,8 @@ class VConnViewSet(viewsets.ModelViewSet):
             if len(endpoints) != 2:
                 raise ValueError('Se requieren exactamente dos extremos por pareja.')
             spaces = [Space.objects.get(pk=item['space']) for item in endpoints]
+            if any(space.floor.active_version_id != space.floor_version_id for space in spaces):
+                raise ValueError('Solo se pueden crear conexiones en versiones activas.')
             if spaces[0].floor_id == spaces[1].floor_id:
                 raise ValueError('Los extremos deben pertenecer a plantas distintas.')
             points = [CustomGeometryField().run_validation(item['geometry']) for item in endpoints]

@@ -227,12 +227,17 @@ $respuesta.token
 | Method and path | Description | Access |
 | --------------- | ----------- | ------ |
 | `GET /api/campuses/`, `/buildings/`, `/floors/`, `/spaces/`, `/edges/` | Spatial entities as GeoJSON (full CRUD for authenticated users) | Read: public. Write: authenticated |
+| `GET /api/floors/<floor_id>/versions/` | List a floor's versions, including each version's boundary and source-plan image URL | Public |
+| `GET /api/floors/<floor_id>/versions/<version_id>/` | Read one version without changing which version is active | Public |
+| `GET /api/spaces/`, `/api/edges/`, `/api/portals/`, `/api/vconns/` | Return entities from active floor versions by default; `?floor_version_id=<id>` reads a selected historical version | Public |
 | `GET /api/route/` | Route between two spaces | Public |
 | `GET /api/plans/` | List uploaded plans and their state | Authenticated |
 | `POST /api/plans/upload/` | Upload a plan and start processing | Authenticated |
 | `GET /api/plans/<id>/status/` | Poll the state, proposal and AI metadata of a plan | Authenticated |
 | `POST /api/plans/<id>/approve/` | Approve a plan in `REQUIRES_REVIEW` and create its spaces | Authenticated |
 | `POST /api/plans/<id>/reject/` | Reject a plan in `REQUIRES_REVIEW` | Authenticated |
+
+`GET /api/floors/<id>/` includes `active_version` with its version number, geometry, and source plan. The top-level `geometry` field is retained for compatibility and is the same active-version boundary. A floor version's `source_plan.image` identifies the image that goes with that version. A pending plan does not replace the active version; approval does that. Historical child entities can be read with `floor_version_id`, but writes to inactive versions are rejected.
 
 An example of authenticated route use:
 
