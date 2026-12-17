@@ -5,6 +5,8 @@ from .views import (
     CampusViewSet,
     BuildingViewSet,
     FloorViewSet,
+    FloorVersionListView,
+    FloorVersionDetailView,
     SpaceViewSet,
     NavigationEdgeViewSet,
     PortalViewSet,
@@ -37,4 +39,6 @@ urlpatterns = [
     path('plans/<int:pk>/approve/', SpatialPlanApproveView.as_view(), name='plan-approve'), 
     path('plans/<int:pk>/reject/', SpatialPlanRejectView.as_view(), name='plan-reject'),  
     path('route/', RouteAPIView.as_view(), name='navigation-route'),
+    path('floors/<int:floor_pk>/versions/', FloorVersionListView.as_view(), name='floor-version-list'),
+    path('floors/<int:floor_pk>/versions/<int:version_pk>/', FloorVersionDetailView.as_view(), name='floor-version-detail'),
 ]
