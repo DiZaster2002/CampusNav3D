@@ -17,6 +17,32 @@ def create_floor_with_version(*, building, name, level, geometry, version_number
     return floor
 
 
+def create_campus_with_version(*, name, slug, geometry, version_number=1):
+    """Create a Campus with a versioned active boundary."""
+    from maps.models import Campus, CampusVersion
+
+    campus = Campus.objects.create(name=name, slug=slug)
+    version = CampusVersion.objects.create(
+        campus=campus, version_number=version_number, geometry=geometry,
+    )
+    campus.active_version = version
+    campus.save(update_fields=['active_version'])
+    return campus
+
+
+def create_building_with_footprint(*, campus, name, code, geometry, campus_version=None):
+    """Create a stable Building and its footprint in one campus version."""
+    from maps.models import Building, BuildingFootprint
+
+    building = Building.objects.create(campus=campus, name=name, code=code)
+    version = campus_version or campus.active_version
+    if version is not None:
+        BuildingFootprint.objects.create(
+            campus_version=version, building=building, geometry=geometry,
+        )
+    return building
+
+
 class AuthenticatedAPITestCase(APITestCase):
     """Base test case that authenticates requests for API integration tests."""
 

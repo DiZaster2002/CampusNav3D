@@ -3,9 +3,12 @@ from rest_framework import serializers
 from django.contrib.contenttypes.models import ContentType
 from django.conf import settings
 from pydantic import ValidationError as PydanticValidationError
-from .models import Campus, Building, Floor, FloorVersion, Space, NavigationEdge, Portal, VConn, SpatialPlan
+from .models import (
+    Campus, CampusVersion, Building, BuildingFootprint, Floor, FloorVersion,
+    Space, NavigationEdge, Portal, VConn, SpatialPlan,
+)
 from .geometry_utils import CustomGeometryField
-from .schemas import FloorSpatialProposal
+from .schemas import CampusSpatialProposal, FloorSpatialProposal
 
 # Extensiones y tipos MIME autorizados para planos espaciales
 ALLOWED_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.pdf', '.dxf', '.geojson', '.json']
@@ -48,22 +51,89 @@ class LocalFrameSerializer(serializers.ModelSerializer):
 
 class CampusSerializer(LocalFrameSerializer):
     """Serializa Campus con coordenadas locales en píxeles."""
-    geometry = CustomGeometryField()
+    geometry = serializers.SerializerMethodField()
+    active_version = serializers.SerializerMethodField()
+
+    def get_geometry(self, obj):
+        return CustomGeometryField().to_representation(obj.geometry)
+
+    def get_active_version(self, obj):
+        if not obj.active_version_id:
+            return None
+        return CampusVersionSerializer(obj.active_version, context=self.context).data
 
     class Meta:
         model = Campus
-        fields = ('id', 'name', 'institution', 'slug', 'created_at', 'updated_at', 'geometry', 'coordinate_system')
-        read_only_fields = ('created_at', 'updated_at')
+        fields = ('id', 'name', 'institution', 'slug', 'created_at', 'updated_at', 'active_version', 'geometry', 'coordinate_system')
+        read_only_fields = ('created_at', 'updated_at', 'active_version')
 
 
 class BuildingSerializer(LocalFrameSerializer):
     """Serializa Building en el contrato espacial local."""
-    geometry = CustomGeometryField()
+    geometry = serializers.SerializerMethodField()
+    campus_version_id = serializers.SerializerMethodField()
+
+    @staticmethod
+    def _get_footprint(obj):
+        prefetched = getattr(obj, 'api_footprints', None)
+        if prefetched is not None:
+            return prefetched[0] if prefetched else None
+        version_id = obj.campus.active_version_id
+        requested_version_id = getattr(obj, '_requested_campus_version_id', version_id)
+        if requested_version_id is None:
+            return None
+        return obj.footprints.filter(campus_version_id=requested_version_id).first()
+
+    def get_geometry(self, obj):
+        footprint = self._get_footprint(obj)
+        return CustomGeometryField().to_representation(footprint.geometry) if footprint else None
+
+    def get_campus_version_id(self, obj):
+        footprint = self._get_footprint(obj)
+        return footprint.campus_version_id if footprint else None
 
     class Meta:
         model = Building
-        fields = ('id', 'name', 'code', 'campus', 'created_at', 'updated_at', 'metadata', 'geometry', 'coordinate_system')
-        read_only_fields = ('created_at', 'updated_at')
+        fields = ('id', 'name', 'code', 'campus', 'created_at', 'updated_at', 'metadata', 'campus_version_id', 'geometry', 'coordinate_system')
+        read_only_fields = ('created_at', 'updated_at', 'campus_version_id', 'geometry')
+
+
+class BuildingFootprintSerializer(serializers.ModelSerializer):
+    building_id = serializers.IntegerField(read_only=True)
+    building_name = serializers.CharField(source='building.name', read_only=True)
+    building_code = serializers.CharField(source='building.code', read_only=True)
+    geometry = CustomGeometryField(read_only=True)
+
+    class Meta:
+        model = BuildingFootprint
+        fields = ('id', 'building_id', 'building_name', 'building_code', 'geometry')
+        read_only_fields = fields
+
+
+class CampusVersionSerializer(serializers.ModelSerializer):
+    geometry = CustomGeometryField(read_only=True)
+    source_plan = serializers.SerializerMethodField()
+    building_footprints = BuildingFootprintSerializer(many=True, read_only=True)
+    coordinate_system = serializers.SerializerMethodField()
+
+    class Meta:
+        model = CampusVersion
+        fields = ('id', 'campus', 'version_number', 'geometry', 'source_plan', 'building_footprints', 'coordinate_system', 'created_at')
+        read_only_fields = fields
+
+    def get_source_plan(self, obj):
+        plan = obj.source_plan
+        if not plan:
+            return None
+        image_url = plan.image.url if plan.image else None
+        request = self.context.get('request')
+        if image_url and request:
+            image_url = request.build_absolute_uri(image_url)
+        return {'id': plan.pk, 'status': plan.status, 'image': image_url}
+
+    def get_coordinate_system(self, obj):
+        return {'srid': 0, 'unit': 'px', 'origin': 'top_left', 'x_axis': 'right', 'y_axis': 'down',
+                'frame_id': f'campus:{obj.campus_id}'}
 
 
 class FloorSerializer(LocalFrameSerializer):
@@ -302,6 +372,8 @@ class SpatialPlanApproveSerializer(serializers.Serializer):
 
     def validate_edited_draft_data(self, value):
         try:
+            if self.context.get('target_type') == 'campus':
+                return CampusSpatialProposal.model_validate(value).model_dump(mode='json')
             return FloorSpatialProposal.model_validate(value).model_dump(mode='json')
         except PydanticValidationError as exc:
             raise serializers.ValidationError(str(exc)) from exc
@@ -312,6 +384,8 @@ class SpatialPlanTargetFieldsSerializer(serializers.ModelSerializer):
     target_id = serializers.IntegerField(source='object_id', read_only=True)
     floor_id = serializers.SerializerMethodField()
     floor_name = serializers.SerializerMethodField()
+    campus_id = serializers.SerializerMethodField()
+    campus_name = serializers.SerializerMethodField()
 
     @staticmethod
     def _get_floor(obj):
@@ -326,13 +400,26 @@ class SpatialPlanTargetFieldsSerializer(serializers.ModelSerializer):
         floor = self._get_floor(obj)
         return floor.name if floor else None
 
+    @staticmethod
+    def _get_campus(obj):
+        target = obj.spatial_object
+        return target if isinstance(target, Campus) else None
+
+    def get_campus_id(self, obj):
+        campus = self._get_campus(obj)
+        return campus.pk if campus else None
+
+    def get_campus_name(self, obj):
+        campus = self._get_campus(obj)
+        return campus.name if campus else None
+
 
 class SpatialPlanListSerializer(SpatialPlanTargetFieldsSerializer):
     """Serializador resumido para listar todos los planos registrados."""
     class Meta:
         model = SpatialPlan
         fields = [
-            'id', 'target_type', 'target_id', 'floor_id', 'floor_name',
+            'id', 'target_type', 'target_id', 'floor_id', 'floor_name', 'campus_id', 'campus_name',
             'status', 'file_hash', 'error_log', 'reviewed_by', 'reviewed_at',
             'review_notes', 'deleted_at', 'deleted_by', 'created_at', 'updated_at',
         ]
@@ -349,6 +436,8 @@ class SpatialPlanStatusSerializer(SpatialPlanTargetFieldsSerializer):
             'target_id',
             'floor_id',
             'floor_name',
+            'campus_id',
+            'campus_name',
             'status', 
             'image',
             'file_hash', 

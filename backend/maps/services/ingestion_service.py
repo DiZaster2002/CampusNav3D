@@ -1,8 +1,8 @@
 import logging
 import json
-from ..models import Floor, SpatialPlan, SpatialPlanStatus
+from ..models import Campus, Floor, SpatialPlan, SpatialPlanStatus
 from ..providers.mock import MockProceduralAdapter
-from ..schemas import FloorSpatialProposal
+from ..schemas import CampusSpatialProposal, FloorSpatialProposal
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +46,16 @@ class IngestionService:
 
             # 3. Extraer layout usando el adaptador
             proposal, metadata = provider.extract_layout(plan)
+            target = plan.spatial_object
+            if isinstance(target, Campus):
+                plan.intermediate_proposal = CampusSpatialProposal.model_validate(
+                    proposal.model_dump(mode='json')
+                ).model_dump(mode='json')
+                plan.ai_metadata = metadata
+                plan.save(update_fields=['intermediate_proposal', 'ai_metadata'])
+                plan.transition_to(SpatialPlanStatus.REQUIRES_REVIEW)
+                logger.info('Propuesta de campus %s procesada con %s; requiere revisión.', plan_id, provider_name)
+                return plan
 
             # 4. Convertir la respuesta del proveedor al contrato que revisa y aprueba el humano.
             proposal_data = proposal.model_dump(mode='json')
@@ -83,7 +93,7 @@ class IngestionService:
                     'confidence': door.get('confidence'),
                 })
 
-            target_floor = plan.spatial_object
+            target_floor = target
             if isinstance(target_floor, Floor):
                 floor_boundary = proposal_data.get('floor_boundary')
                 if floor_boundary is None and target_floor.active_version_id:

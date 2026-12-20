@@ -31,11 +31,11 @@ Legend: ✅ done · 🔶 partially implemented · ▶️ started · ⏳ not star
 | ----- | --------- | ------ | ----- |
 | 0 | Prototype audit and analysis | ✅ | |
 | 1 | Reproducible repository | ✅ | Docker Compose stack, CI, Dependabot, Apache 2.0 licence |
-| 2 | Spatial model and persistence | ✅ | `Campus → Building → Floor → Space` and navigation edges in PostGIS. Portals and vertical connections are not modelled yet |
+| 2 | Spatial model and persistence | ✅ | Versioned campus boundaries and building footprints, versioned floor geometry, spaces and navigation entities in PostGIS |
 | 3 | Graph and routing system | 🔶 | Graph builder, fastest and accessible strategies, facade and `/api/route/` endpoint. Refinements pending, see [Known limitations](#known-limitations) |
 | 4 | 2D and 3D visualisation | ▶️ | React scaffold with login, a placeholder admin page and a public campus list. No map and no 3D view yet |
 | 5 | AI provider integration | 🔶 | Provider interface, mock provider and asynchronous pipeline. No real AI provider yet |
-| 6 | Human correction and versioning | 🔶 | List, review, approve and reject endpoints. No editing interface and no model versioning |
+| 6 | Human correction and versioning | 🔶 | API approval creates versioned campus and floor snapshots. No editing interface |
 | 7 | Reproducible benchmark | ⏳ | |
 | 8 | Architectural evaluation | ⏳ | |
 | 9 | Documentation and publication | ⏳ | |
@@ -76,7 +76,7 @@ The backend runs two independent flows that meet only in the database.
 1. `POST /api/plans/upload/` validates the file (size, extension, MIME type and content signature) and stores a `SpatialPlan` in the `UPLOADED` state. Reprocessing the same image or uploading a plan for the same object is allowed; its SHA-256 hash is retained for audit.
 2. A Celery task is queued and the API answers `202 Accepted` immediately.
 3. The task moves the plan through `PREPROCESSING` and `EXTRACTING`, calls the selected AI provider through its adapter, stores a proposal (see [Known limitations](#known-limitations), item 1) and sets the state to `REQUIRES_REVIEW`.
-4. A person approves (optionally sending a corrected proposal) or rejects the plan. The reviewer, review time and notes are recorded on `SpatialPlan`. Approval creates a `FloorVersion` with its spaces, portals and navigation edges, then activates it only after every entity has been saved successfully. If persistence fails partway through, already-saved entities remain attached to an inactive historical version and the plan stays pending. VConns are created manually outside the floor-plan proposal flow.
+4. A person approves (optionally sending a corrected proposal) or rejects the plan. The reviewer, review time and notes are recorded on `SpatialPlan`. A floor plan creates a `FloorVersion` with its spaces, portals and navigation edges. A campus plan creates a `CampusVersion` with the campus boundary and a `BuildingFootprint` for each included existing building. Each version becomes active only after its full snapshot has been saved. VConns are created manually outside the floor-plan proposal flow.
 
 Plans can be soft-deleted through `DELETE /api/plans/{id}/`. This hides them from the plan list while retaining their database record and uploaded image for audit; a plan that is the source of a `FloorVersion` cannot be physically deleted.
 
@@ -229,6 +229,9 @@ $respuesta.token
 | `GET /api/campuses/`, `/buildings/`, `/floors/`, `/spaces/`, `/edges/` | Spatial entities as GeoJSON (full CRUD for authenticated users) | Read: public. Write: authenticated |
 | `GET /api/floors/<floor_id>/versions/` | List a floor's versions, including each version's boundary and source-plan image URL | Public |
 | `GET /api/floors/<floor_id>/versions/<version_id>/` | Read one version without changing which version is active | Public |
+| `GET /api/campuses/<campus_id>/versions/` | List a campus's boundary and building-footprint snapshots | Public |
+| `GET /api/campuses/<campus_id>/versions/<version_id>/` | Read one campus version without changing the active version | Public |
+| `GET /api/buildings/?campus_version_id=<id>` | Read building footprints from a selected campus version; without the parameter, returns active footprints | Public |
 | `GET /api/spaces/`, `/api/edges/`, `/api/portals/`, `/api/vconns/` | Return entities from active floor versions by default; `?floor_version_id=<id>` reads a selected historical version | Public |
 | `GET /api/route/` | Route between two spaces | Public |
 | `GET /api/plans/` | List uploaded plans and their state | Authenticated |
@@ -237,7 +240,7 @@ $respuesta.token
 | `POST /api/plans/<id>/approve/` | Approve a plan in `REQUIRES_REVIEW` and create its spaces | Authenticated |
 | `POST /api/plans/<id>/reject/` | Reject a plan in `REQUIRES_REVIEW` | Authenticated |
 
-`GET /api/floors/<id>/` includes `active_version` with its version number, geometry, and source plan. The top-level `geometry` field is retained for compatibility and is the same active-version boundary. A floor version's `source_plan.image` identifies the image that goes with that version. A pending plan does not replace the active version; approval does that. Historical child entities can be read with `floor_version_id`, but writes to inactive versions are rejected.
+`GET /api/floors/<id>/` and `GET /api/campuses/<id>/` include `active_version` with its version number, geometry, and source plan. Their top-level `geometry` fields remain available and match the active version. A pending plan does not replace the active version; approval does that. Historical floor entities can be read with `floor_version_id`, and historical building footprints with `campus_version_id`.
 
 An example of authenticated route use:
 
@@ -290,7 +293,7 @@ These are known gaps in the current backend, listed so that results are not over
 1. The asynchronous pipeline calls the AI provider but stores a fixed placeholder proposal instead of the provider's output.
 2. The extraction schema (`{x, y}` points, `space_type`) and the approval step (`[x, y]` lists, `type`) use different formats for the same proposal.
 3. Approving a plan creates spaces but no navigation edges, so spaces created this way are not reachable by routes.
-4. A plan uploaded to a `Campus` or `Building` cannot be approved: spaces require a `Floor`.
+4. Campus proposals can update the boundary and footprints of existing buildings. They do not create or version `Building`, `Floor`, or floor-level spatial entities; adding a building still requires a separate workflow.
 5. Plan coordinates are stored as WGS84 degrees without georeferencing, and edge weights are lengths in degrees, not metres.
 6. The sample import marks every edge as accessible and nothing derives accessibility from the space type (stairs, lifts), so `accessible` and `fastest` routes do not differ on imported data.
 7. A rejected or failed plan still occupies its target, so another plan cannot be uploaded for it.

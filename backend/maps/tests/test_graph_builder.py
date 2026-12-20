@@ -4,7 +4,7 @@ from django.contrib.gis.geos import Polygon, LineString
 
 from maps.models import Campus, Building, Floor, Space, NavigationEdge
 from maps.graph_builder import GraphBuilder
-from .base import create_floor_with_version
+from .base import create_building_with_footprint, create_campus_with_version, create_floor_with_version
 
 
 class GraphBuilderTestCase(TestCase):
@@ -16,12 +16,12 @@ class GraphBuilderTestCase(TestCase):
     @classmethod
     def setUpTestData(cls):
         """Optimización: Fixtures de PostGIS persistidos una sola vez para toda la clase."""
-        cls.campus = Campus.objects.create(
+        cls.campus = create_campus_with_version(
             name="Campus Central Test",
             slug="campus-central-test",
             geometry=Polygon(((0, 0), (0, 50), (50, 50), (50, 0), (0, 0)))
         )
-        cls.building = Building.objects.create(
+        cls.building = create_building_with_footprint(
             campus=cls.campus,
             name="Edificio de Innovación",
             code="ED-INV",

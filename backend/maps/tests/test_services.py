@@ -5,19 +5,19 @@ from django.contrib.gis.geos import Polygon
 
 from maps.models import Campus, Building, Floor, SpatialPlan, SpatialPlanStatus, Space
 from maps.services import PlanService, ApprovalService, IngestionService
-from .base import create_floor_with_version
+from .base import create_building_with_footprint, create_campus_with_version, create_floor_with_version
 
 
 class ServiceLayerTestCase(TestCase):
     """Pruebas unitarias aisladas para la capa de servicios del dominio (services/)."""
 
     def setUp(self):
-        self.campus = Campus.objects.create(
+        self.campus = create_campus_with_version(
             name="Campus Service Test",
             slug="campus-service-test",
             geometry=Polygon(((0, 0), (0, 10), (10, 10), (10, 0), (0, 0)))
         )
-        self.building = Building.objects.create(
+        self.building = create_building_with_footprint(
             name="Edificio S",
             code="ED-S",
             campus=self.campus,

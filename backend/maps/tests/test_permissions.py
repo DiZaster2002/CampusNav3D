@@ -3,8 +3,8 @@ from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
 from rest_framework.authtoken.models import Token
-from ..models import Campus
 from django.contrib.gis.geos import Polygon
+from .base import create_campus_with_version
 
 
 class SpatialPlanPermissionsTests(APITestCase):
@@ -19,7 +19,7 @@ class SpatialPlanPermissionsTests(APITestCase):
         self.token = Token.objects.create(user=self.user)
         
         # Crear datos de prueba
-        self.campus = Campus.objects.create(
+        self.campus = create_campus_with_version(
             name="Campus Central", 
             slug="CAMP-01",
             geometry=Polygon(((0, 0), (0, 50), (50, 50), (50, 0), (0, 0)))
