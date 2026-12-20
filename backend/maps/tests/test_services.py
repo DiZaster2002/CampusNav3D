@@ -1,4 +1,5 @@
 from unittest.mock import patch, MagicMock
+from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.contrib.contenttypes.models import ContentType
 from django.contrib.gis.geos import Polygon
@@ -88,6 +89,26 @@ class ServiceLayerTestCase(TestCase):
         with self.assertRaises(ValueError):
             PlanService.reject_plan(plan_uploaded.id, reason="Razon cualquiera")
 
+    def test_soft_delete_is_idempotent_and_preserves_first_audit_actor(self):
+        plan = SpatialPlan.objects.create(
+            content_type=self.floor_ct,
+            object_id=self.floor.id,
+            status=SpatialPlanStatus.UPLOADED,
+            file_hash='hash_soft_delete_idempotent',
+        )
+        first_user = get_user_model().objects.create_user(username='delete-first')
+        second_user = get_user_model().objects.create_user(username='delete-second')
+
+        PlanService.soft_delete_plan(plan.pk, first_user)
+        plan.refresh_from_db()
+        first_deleted_at = plan.deleted_at
+        PlanService.soft_delete_plan(plan.pk, second_user)
+        plan.refresh_from_db()
+
+        self.assertEqual(plan.deleted_at, first_deleted_at)
+        self.assertEqual(plan.deleted_by_id, first_user.pk)
+        self.assertEqual(plan.status, SpatialPlanStatus.UPLOADED)
+
     # -------------------------------------------------------------------------
     # ApprovalService Tests
     # -------------------------------------------------------------------------
@@ -176,6 +197,64 @@ class ServiceLayerTestCase(TestCase):
         """Verifica que pasar un ID inexistente retorne None sin romper la aplicación."""
         result = IngestionService.process_plan(99999)
         self.assertIsNone(result)
+
+    def test_ingestion_service_skips_plan_deleted_before_processing(self):
+        plan = SpatialPlan.objects.create(
+            content_type=self.floor_ct,
+            object_id=self.floor.id,
+            status=SpatialPlanStatus.UPLOADED,
+            file_hash='hash_ingestion_deleted_before_start',
+        )
+        PlanService.soft_delete_plan(plan.pk)
+        provider = MagicMock()
+
+        with patch('maps.services.ingestion_service.PROVIDERS_MAP', {'test': lambda: provider}):
+            result = IngestionService.process_plan(plan.pk, provider_name='test')
+
+        self.assertTrue(result.is_deleted)
+        self.assertEqual(result.status, SpatialPlanStatus.UPLOADED)
+        provider.extract_layout.assert_not_called()
+
+    def test_ingestion_discards_result_if_plan_is_deleted_during_extraction(self):
+        plan = SpatialPlan.objects.create(
+            content_type=self.floor_ct,
+            object_id=self.floor.id,
+            status=SpatialPlanStatus.UPLOADED,
+            file_hash='hash_ingestion_deleted_during_extraction',
+        )
+        proposal = MagicMock()
+        proposal.model_dump.return_value = {
+            'floor_boundary': {
+                'type': 'Polygon',
+                'coordinates': [[[1, 1], [9, 1], [9, 9], [1, 9], [1, 1]]],
+            },
+            'spaces': [{
+                'external_id': 'race-space',
+                'name': 'Room',
+                'space_type': 'ROOM',
+                'coordinates': [
+                    {'x': 2, 'y': 2}, {'x': 4, 'y': 2},
+                    {'x': 4, 'y': 4}, {'x': 2, 'y': 4},
+                ],
+            }],
+            'doors_and_connections': [],
+            'navigation_edges': [],
+        }
+        provider = MagicMock()
+
+        def delete_plan_during_extraction(spatial_plan):
+            PlanService.soft_delete_plan(spatial_plan.pk)
+            return proposal, {'provider_name': 'test'}
+
+        provider.extract_layout.side_effect = delete_plan_during_extraction
+        with patch('maps.services.ingestion_service.PROVIDERS_MAP', {'test': lambda: provider}):
+            result = IngestionService.process_plan(plan.pk, provider_name='test')
+
+        plan.refresh_from_db()
+        self.assertTrue(result.is_deleted)
+        self.assertEqual(plan.status, SpatialPlanStatus.EXTRACTING)
+        self.assertIsNone(plan.intermediate_proposal)
+        self.assertEqual(plan.ai_metadata, {})
 
     @patch('maps.providers.mock.MockProceduralAdapter.extract_layout')
     def test_ingestion_service_failure_transitions_to_failed(self, mock_extract):

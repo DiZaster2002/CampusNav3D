@@ -1,9 +1,10 @@
 from django.contrib import admin
-from django.utils import timezone
+from django.db import transaction
 from .models import (
     Campus, CampusVersion, Building, BuildingFootprint, Floor, FloorVersion,
     Space, NavigationEdge, Portal, VConn, SpatialPlan,
 )
+from .services import PlanService
 
 
 @admin.register(Campus)
@@ -82,11 +83,10 @@ class SpatialPlanAdmin(admin.ModelAdmin):
         return obj.spatial_object
 
     @admin.action(description='Marcar los planos seleccionados como borrados')
+    @transaction.atomic
     def mark_selected_as_deleted(self, request, queryset):
-        now = timezone.now()
-        queryset.filter(deleted_at__isnull=True).update(
-            deleted_at=now, deleted_by=request.user, updated_at=now,
-        )
+        for plan_id in queryset.values_list('pk', flat=True):
+            PlanService.soft_delete_plan(plan_id, request.user)
 
     def has_delete_permission(self, request, obj=None):
         # Los registros se conservan para auditoría; solo se permite el borrado lógico.

@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from ..models import SpatialPlan, SpatialPlanStatus
@@ -20,6 +21,13 @@ class PlanService:
 
         process_spatial_plan_task.delay(spatial_plan.id, provider_name=ai_provider)
         return spatial_plan
+
+    @staticmethod
+    @transaction.atomic
+    def soft_delete_plan(plan_id: int, user=None) -> SpatialPlan:
+        """Registra el borrado lógico bajo bloqueo, sin borrar el archivo ni sus versiones."""
+        plan = get_object_or_404(SpatialPlan.objects.select_for_update(), pk=plan_id)
+        return plan.mark_as_deleted(user)
 
     @staticmethod
     def reject_plan(plan_id: int, reason: str = 'Sin motivo especificado', reviewed_by=None) -> SpatialPlan:
