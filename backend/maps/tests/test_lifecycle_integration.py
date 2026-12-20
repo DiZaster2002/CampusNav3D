@@ -6,7 +6,12 @@ from django.contrib.gis.geos import Polygon
 from rest_framework import status
 
 from maps.models import SpatialPlan, SpatialPlanStatus, Space, Floor, Building, Campus
-from maps.tests.base import AuthenticatedAPITestCase, create_floor_with_version
+from maps.tests.base import (
+    AuthenticatedAPITestCase,
+    create_building_with_footprint,
+    create_campus_with_version,
+    create_floor_with_version,
+)
 
 
 class SpatialPlanLifecycleIntegrationTestCase(AuthenticatedAPITestCase):
@@ -18,12 +23,12 @@ class SpatialPlanLifecycleIntegrationTestCase(AuthenticatedAPITestCase):
 
         poly = Polygon(((0, 0), (0, 100), (100, 100), (100, 0), (0, 0)))
 
-        cls.campus = Campus.objects.create(
+        cls.campus = create_campus_with_version(
             name="Campus Central Lifecycle",
             slug="campus-lifecycle",
             geometry=poly
         )
-        cls.building = Building.objects.create(
+        cls.building = create_building_with_footprint(
             campus=cls.campus,
             name="Edificio Lifecycle",
             code="ED-LIFE",

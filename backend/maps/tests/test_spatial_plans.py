@@ -12,7 +12,12 @@ from django.urls import reverse
 from rest_framework import status
 
 from maps.models import Campus, Building, Floor, NavigationEdge, Portal, SpatialPlan, SpatialPlanStatus, Space
-from .base import AuthenticatedAPITestCase, create_floor_with_version
+from .base import (
+    AuthenticatedAPITestCase,
+    create_building_with_footprint,
+    create_campus_with_version,
+    create_floor_with_version,
+)
 from maps.tasks import process_spatial_plan_task
 from maps.services import ApprovalService
 
@@ -22,12 +27,12 @@ class SpatialPlanUploadTests(AuthenticatedAPITestCase):
 
     def setUp(self):
         """Creación de la estructura de datos previa para cada test."""
-        self.campus = Campus.objects.create(
+        self.campus = create_campus_with_version(
             name="Campus Central",
             slug="campus-central",
             geometry=Polygon(((0, 0), (0, 10), (10, 10), (10, 0), (0, 0)))
         )
-        self.building = Building.objects.create(
+        self.building = create_building_with_footprint(
             name="Edificio A",
             code="ED-A",
             campus=self.campus,
@@ -189,7 +194,7 @@ class SpatialPlanFileValidationTests(AuthenticatedAPITestCase):
     """Pruebas avanzadas de seguridad e ingesta de archivos."""
 
     def setUp(self):
-        self.campus = Campus.objects.create(
+        self.campus = create_campus_with_version(
             name="Campus Validación",
             slug="campus-validacion",
             geometry=Polygon(((0, 0), (0, 10), (10, 10), (10, 0), (0, 0)))
@@ -197,7 +202,7 @@ class SpatialPlanFileValidationTests(AuthenticatedAPITestCase):
         self.floor = create_floor_with_version(
             name="Planta Pruebas",
             level=0,
-            building=Building.objects.create(
+            building=create_building_with_footprint(
                 name="Edificio V",
                 code="ED-V",
                 campus=self.campus,
@@ -290,12 +295,12 @@ class SpatialPlanTaskTests(TestCase):
 
     def setUp(self):
         """Creación del objeto SpatialPlan base en estado UPLOADED."""
-        self.campus = Campus.objects.create(
+        self.campus = create_campus_with_version(
             name="Campus Norte",
             slug="campus-norte",
             geometry=Polygon(((0, 0), (0, 10), (10, 10), (10, 0), (0, 0)))
         )
-        self.building = Building.objects.create(
+        self.building = create_building_with_footprint(
             name="Edificio B",
             code="ED-B",
             campus=self.campus,
@@ -369,12 +374,12 @@ class SpatialPlanQueryTests(AuthenticatedAPITestCase):
 
     def setUp(self):
         """Configuración del entorno de prueba con entidades base y planos en diferentes estados."""
-        self.campus = Campus.objects.create(
+        self.campus = create_campus_with_version(
             name="Campus Sur",
             slug="campus-sur",
             geometry=Polygon(((0, 0), (0, 10), (10, 10), (10, 0), (0, 0)))
         )
-        self.building = Building.objects.create(
+        self.building = create_building_with_footprint(
             name="Edificio C",
             code="ED-C",
             campus=self.campus,
@@ -500,12 +505,12 @@ class SpatialPlanApproveTests(AuthenticatedAPITestCase):
 
     def setUp(self):
         """Creación de la estructura base y un plano listo para revisión."""
-        self.campus = Campus.objects.create(
+        self.campus = create_campus_with_version(
             name="Campus Este",
             slug="campus-este",
             geometry=Polygon(((0, 0), (0, 10), (10, 10), (10, 0), (0, 0)))
         )
-        self.building = Building.objects.create(
+        self.building = create_building_with_footprint(
             name="Edificio D",
             code="ED-D",
             campus=self.campus,
@@ -770,12 +775,12 @@ class SpatialPlanRejectTests(AuthenticatedAPITestCase):
 
     def setUp(self):
         """Creación de la estructura base y plantas aisladas para evitar violar restricciones UNIQUE."""
-        self.campus = Campus.objects.create(
+        self.campus = create_campus_with_version(
             name="Campus Oeste",
             slug="campus-oeste",
             geometry=Polygon(((0, 0), (0, 10), (10, 10), (10, 0), (0, 0)))
         )
-        self.building = Building.objects.create(
+        self.building = create_building_with_footprint(
             name="Edificio E",
             code="ED-E",
             campus=self.campus,

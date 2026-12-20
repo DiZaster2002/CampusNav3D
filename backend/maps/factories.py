@@ -44,23 +44,32 @@ class BaseCreator:
 class CampusCreator(BaseCreator):
     @staticmethod
     def execute_creation(**kwargs):
-        from maps.models import Campus
+        from maps.models import Campus, CampusVersion
         from django.utils.text import slugify
         if 'slug' not in kwargs and 'name' in kwargs:
             kwargs['slug'] = slugify(kwargs['name'])
-        campus = Campus.objects.create(
-            name=kwargs.get('name'), slug=kwargs.get('slug'), geometry=kwargs.get('geometry')
+        campus = Campus.objects.create(name=kwargs.get('name'), slug=kwargs.get('slug'))
+        version = CampusVersion.objects.create(
+            campus=campus, version_number=1, geometry=kwargs.get('geometry'),
         )
+        campus.active_version = version
+        campus.save(update_fields=['active_version'])
         return campus, True
 
 @SpatialEntityFactory.register('building')
 class BuildingCreator(BaseCreator):
     @staticmethod
     def execute_creation(**kwargs):
-        from maps.models import Building
+        from maps.models import Building, BuildingFootprint
+        campus = kwargs.get('campus')
+        campus_version = campus.active_version if campus is not None else None
+        if campus_version is None:
+            raise ValueError('Campus must have an active version before creating a building footprint.')
         building = Building.objects.create(
-            code=kwargs.get('code'), name=kwargs.get('name'), campus=kwargs.get('campus'),
-            geometry=kwargs.get('geometry')
+            code=kwargs.get('code'), name=kwargs.get('name'), campus=campus,
+        )
+        BuildingFootprint.objects.create(
+            building=building, campus_version=campus_version, geometry=kwargs.get('geometry'),
         )
         return building, True
 

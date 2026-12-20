@@ -6,12 +6,17 @@ from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated, IsAuthenticatedOrReadOnly
 from rest_framework.decorators import action
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, Prefetch
+from django.shortcuts import get_object_or_404
 from uuid import UUID, uuid4
 
-from .models import Campus, Building, Floor, FloorVersion, Space, NavigationEdge, Portal, VConn, SpatialPlan
+from .models import (
+    Campus, CampusVersion, Building, BuildingFootprint, Floor, FloorVersion,
+    Space, NavigationEdge, Portal, VConn, SpatialPlan,
+)
 from .serializers import (
     CampusSerializer,
+    CampusVersionSerializer,
     BuildingSerializer,
     FloorSerializer,
     FloorVersionSerializer,
@@ -25,29 +30,59 @@ from .serializers import (
     SpatialPlanListSerializer,
     RouteQuerySerializer
 )
-from .services import PlanService, ApprovalService
+from .services import PlanService, ApprovalService, CampusApprovalService
 from .navigation_facade import NavigationFacade
 from .geometry_utils import CustomGeometryField
 
 
 ######## VIEWSETS GEOJSON ########
 class CampusViewSet(viewsets.ModelViewSet):
-    queryset = Campus.objects.all()
+    queryset = Campus.objects.select_related('active_version__source_plan').prefetch_related(
+        Prefetch('active_version__building_footprints', queryset=BuildingFootprint.objects.select_related('building'))
+    )
     serializer_class = CampusSerializer
     permission_classes = [IsAuthenticatedOrReadOnly]
 
 
 class BuildingViewSet(viewsets.ModelViewSet):
-    queryset = Building.objects.all()
+    queryset = Building.objects.select_related('campus', 'campus__active_version')
     serializer_class = BuildingSerializer
     permission_classes = [IsAuthenticatedOrReadOnly]
 
     def get_queryset(self):
         queryset = super().get_queryset()
         campus_id = self.request.query_params.get('campus_id') or self.request.query_params.get('campus')
+        version_id = self.request.query_params.get('campus_version_id')
+        if version_id is not None:
+            try:
+                version_id = int(version_id)
+            except (TypeError, ValueError) as exc:
+                raise ValidationError({'campus_version_id': 'Debe ser un identificador numérico.'}) from exc
+            version = CampusVersion.objects.filter(pk=version_id).first()
+            if version is None:
+                raise NotFound('No existe la versión de campus solicitada.')
+            if campus_id is not None and str(campus_id) != str(version.campus_id):
+                raise ValidationError({'campus_version_id': 'La versión no pertenece al campus indicado.'})
+            return queryset.filter(
+                campus_id=version.campus_id,
+                footprints__campus_version_id=version_id,
+            ).distinct().prefetch_related(Prefetch(
+                'footprints',
+                queryset=BuildingFootprint.objects.filter(campus_version_id=version_id),
+                to_attr='api_footprints',
+            ))
+
+        queryset = queryset.filter(
+            footprints__campus_version_id=F('campus__active_version_id'),
+        ).distinct()
         if campus_id is not None:
             queryset = queryset.filter(campus_id=campus_id)
-        return queryset
+        active_version_ids = CampusVersion.objects.filter(active_for_campuses__isnull=False).values('pk')
+        return queryset.prefetch_related(Prefetch(
+            'footprints',
+            queryset=BuildingFootprint.objects.filter(campus_version_id__in=active_version_ids),
+            to_attr='api_footprints',
+        ))
 
 
 class FloorViewSet(viewsets.ModelViewSet):
@@ -75,6 +110,31 @@ class FloorVersionDetailView(generics.RetrieveAPIView):
 
     def get_queryset(self):
         return FloorVersion.objects.filter(floor_id=self.kwargs['floor_pk']).select_related('floor', 'source_plan')
+
+
+class CampusVersionListView(generics.ListAPIView):
+    """GET /campuses/{campus_id}/versions/ devuelve el historial y sus huellas."""
+    serializer_class = CampusVersionSerializer
+    permission_classes = [IsAuthenticatedOrReadOnly]
+
+    def get_queryset(self):
+        if not Campus.objects.filter(pk=self.kwargs['campus_pk']).exists():
+            raise NotFound('No existe el campus solicitado.')
+        return CampusVersion.objects.filter(campus_id=self.kwargs['campus_pk']).select_related(
+            'campus', 'source_plan',
+        ).prefetch_related('building_footprints__building')
+
+
+class CampusVersionDetailView(generics.RetrieveAPIView):
+    """GET /campuses/{campus_id}/versions/{version_id}/ consulta una versión concreta."""
+    serializer_class = CampusVersionSerializer
+    permission_classes = [IsAuthenticatedOrReadOnly]
+    lookup_url_kwarg = 'version_pk'
+
+    def get_queryset(self):
+        return CampusVersion.objects.filter(campus_id=self.kwargs['campus_pk']).select_related(
+            'campus', 'source_plan',
+        ).prefetch_related('building_footprints__building')
 
 
 class FloorVersionQueryMixin:
@@ -261,19 +321,33 @@ class SpatialPlanApproveView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, pk):
-        serializer = SpatialPlanApproveSerializer(data=request.data)
+        spatial_plan = get_object_or_404(SpatialPlan.objects.select_related('content_type'), pk=pk)
+        target_type = spatial_plan.content_type.model
+        serializer = SpatialPlanApproveSerializer(
+            data=request.data,
+            context={'target_type': target_type},
+        )
         serializer.is_valid(raise_exception=True)
 
         edited_draft_data = serializer.validated_data.get('edited_draft_data')
         review_notes = serializer.validated_data.get('review_notes', '')
 
         try:
-            plan, created_entities = ApprovalService.approve_plan(
-                plan_id=pk,
-                edited_draft_data=edited_draft_data,
-                reviewed_by=request.user,
-                review_notes=review_notes,
+            service = CampusApprovalService if target_type == 'campus' else ApprovalService
+            plan, created_entities = service.approve_plan(
+                plan_id=pk, edited_draft_data=edited_draft_data,
+                reviewed_by=request.user, review_notes=review_notes,
             )
+            if target_type == 'campus':
+                return Response({
+                    'message': 'Plano de campus aprobado y huellas de edificios creadas.',
+                    'plan_id': plan.id,
+                    'status': plan.status,
+                    'campus_id': created_entities['campus_id'],
+                    'campus_version_id': created_entities['campus_version_id'],
+                    'created_building_footprints_count': len(created_entities['building_footprint_ids']),
+                    'building_footprint_ids': created_entities['building_footprint_ids'],
+                }, status=status.HTTP_200_OK)
             return Response({
                 "message": "Plano aprobado y entidades GIS creadas exitosamente.",
                 "plan_id": plan.id,

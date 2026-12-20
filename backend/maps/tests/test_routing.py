@@ -5,7 +5,12 @@ from rest_framework import status
 
 from maps.models import Campus, Building, Floor, Space, NavigationEdge, Portal, VConn
 from uuid import uuid4
-from .base import AuthenticatedAPITestCase, create_floor_with_version
+from .base import (
+    AuthenticatedAPITestCase,
+    create_building_with_footprint,
+    create_campus_with_version,
+    create_floor_with_version,
+)
 from maps.graph_builder import GraphBuilder
 from maps.routing_strategies import FastestPathStrategy, AccessiblePathStrategy
 from maps.navigation_facade import NavigationFacade
@@ -25,12 +30,12 @@ class RoutingModuleTestCase(AuthenticatedAPITestCase):
         Ruta B (Accesible): S1 -> S3 (Rampa, Accesible) -> S4
         Nodo Aislado: S5
         """
-        cls.campus = Campus.objects.create(
+        cls.campus = create_campus_with_version(
             name='Campus Central Routing',
             slug='campus-routing',
             geometry=Polygon(((0, 0), (0, 100), (100, 100), (100, 0), (0, 0)))
         )
-        cls.building = Building.objects.create(
+        cls.building = create_building_with_footprint(
             campus=cls.campus,
             name='Edificio de Pruebas',
             code='ED-ROUTING',

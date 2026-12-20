@@ -1,12 +1,28 @@
 from django.contrib import admin
 from django.utils import timezone
-from .models import Campus, Building, Floor, FloorVersion, Space, NavigationEdge, Portal, VConn, SpatialPlan
+from .models import (
+    Campus, CampusVersion, Building, BuildingFootprint, Floor, FloorVersion,
+    Space, NavigationEdge, Portal, VConn, SpatialPlan,
+)
 
 
 @admin.register(Campus)
 class CampusAdmin(admin.ModelAdmin):
     list_display = ('name', 'slug', 'created_at')
     prepopulated_fields = {'slug': ('name',)}
+
+
+@admin.register(CampusVersion)
+class CampusVersionAdmin(admin.ModelAdmin):
+    list_display = ('campus', 'version_number', 'source_plan', 'created_at')
+    list_filter = ('campus',)
+    ordering = ('campus', 'version_number')
+
+
+@admin.register(BuildingFootprint)
+class BuildingFootprintAdmin(admin.ModelAdmin):
+    list_display = ('building', 'campus_version')
+    list_filter = ('campus_version__campus', 'campus_version')
 
 
 @admin.register(Building)

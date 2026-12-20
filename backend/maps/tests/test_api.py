@@ -3,7 +3,12 @@ from django.contrib.gis.geos import Polygon, LineString
 from rest_framework import status
 
 from maps.models import Campus, Building, Floor, FloorVersion, Space, NavigationEdge
-from .base import AuthenticatedAPITestCase, create_floor_with_version
+from .base import (
+    AuthenticatedAPITestCase,
+    create_building_with_footprint,
+    create_campus_with_version,
+    create_floor_with_version,
+)
 
 
 class MapsAPITestCase(AuthenticatedAPITestCase):
@@ -15,26 +20,26 @@ class MapsAPITestCase(AuthenticatedAPITestCase):
     @classmethod
     def setUpTestData(cls):
         """Creación de la jerarquía espacial base en PostGIS."""
-        cls.campus = Campus.objects.create(
+        cls.campus = create_campus_with_version(
             name="Campus Sur API",
             slug="campus-sur-api",
             geometry=Polygon(((0, 0), (0, 100), (100, 100), (100, 0), (0, 0)))
         )
-        cls.building = Building.objects.create(
+        cls.building = create_building_with_footprint(
             campus=cls.campus,
             name="Edificio Informática",
             code="ED-INF",
             geometry=Polygon(((10, 10), (10, 90), (90, 90), (90, 10), (10, 10)))
         )
-        cls.second_building = Building.objects.create(
+        cls.second_building = create_building_with_footprint(
             campus=cls.campus, name="Edificio Anexo", code="ED-ANEX",
             geometry=Polygon(((10, 10), (10, 90), (90, 90), (90, 10), (10, 10)))
         )
-        cls.other_campus = Campus.objects.create(
+        cls.other_campus = create_campus_with_version(
             name="Campus Norte API", slug="campus-norte-api",
             geometry=Polygon(((0, 0), (0, 100), (100, 100), (100, 0), (0, 0)))
         )
-        cls.other_building = Building.objects.create(
+        cls.other_building = create_building_with_footprint(
             campus=cls.other_campus, name="Edificio Ciencias", code="ED-CIEN",
             geometry=Polygon(((10, 10), (10, 90), (90, 90), (90, 10), (10, 10)))
         )

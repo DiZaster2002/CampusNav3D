@@ -3,7 +3,7 @@ from abc import ABC, abstractmethod
 from django.utils.text import slugify
 
 from .geometry_utils import ensure_valid_pixel_geometry
-from .models import Building, Campus, Floor, FloorVersion, NavigationEdge, Space
+from .models import Building, BuildingFootprint, Campus, CampusVersion, Floor, FloorVersion, NavigationEdge, Space
 
 
 class SpatialImportStep(ABC):
@@ -22,9 +22,16 @@ class CampusImportStep(SpatialImportStep):
         campus = Campus.objects.create(
             slug=slugify(campus_data['name']),
             name=campus_data['name'],
+        )
+        campus_version = CampusVersion.objects.create(
+            campus=campus,
+            version_number=1,
             geometry=ensure_valid_pixel_geometry(campus_data['geometry'], 'campus geometry'),
         )
+        campus.active_version = campus_version
+        campus.save(update_fields=['active_version'])
         context['campus'] = campus
+        context['campus_version'] = campus_version
         return campus
 
 
@@ -33,14 +40,19 @@ class BuildingImportStep(SpatialImportStep):
 
     def process(self, payload, context):
         campus = context.get('campus')
-        if campus is None:
-            raise ValueError('Campus is required before importing a building.')
+        campus_version = context.get('campus_version')
+        if campus is None or campus_version is None:
+            raise ValueError('Campus and its active version are required before importing a building.')
 
         building_data = payload['building']
         building = Building.objects.create(
             code=building_data['code'],
             name=building_data['name'],
             campus=campus,
+        )
+        BuildingFootprint.objects.create(
+            building=building,
+            campus_version=campus_version,
             geometry=ensure_valid_pixel_geometry(building_data['geometry'], 'building geometry'),
         )
         context['building'] = building

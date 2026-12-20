@@ -1,8 +1,8 @@
 # maps/providers/base.py
 from abc import ABC, abstractmethod
-from typing import Tuple, Dict, Any
+from typing import Tuple, Dict, Any, Union
 from maps.models import SpatialPlan
-from maps.schemas import SpatialExtractionProposal
+from maps.schemas import CampusSpatialProposal, SpatialExtractionProposal
 
 class AIExtractionProvider(ABC):
     """
@@ -11,7 +11,7 @@ class AIExtractionProvider(ABC):
     """
     
     @abstractmethod
-    def extract_layout(self, spatial_plan: SpatialPlan) -> Tuple[SpatialExtractionProposal, Dict[str, Any]]:
+    def extract_layout(self, spatial_plan: SpatialPlan) -> Tuple[Union[SpatialExtractionProposal, CampusSpatialProposal], Dict[str, Any]]:
         """
         Procesa la imagen del SpatialPlan y retorna una estructura normalizada 
         junto con el diccionario de metadatos de rendimiento/coste de la IA.

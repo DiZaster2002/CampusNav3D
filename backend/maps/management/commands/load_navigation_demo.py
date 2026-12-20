@@ -1,6 +1,7 @@
 """Carga datos repetibles para comprobar navegación y el versionado de plantas por API."""
 
 import hashlib
+import math
 import struct
 import zlib
 from uuid import NAMESPACE_URL, uuid5
@@ -14,6 +15,8 @@ from django.db import transaction
 from maps.models import (
     Building,
     Campus,
+    CampusVersion,
+    BuildingFootprint,
     Floor,
     FloorVersion,
     Portal,
@@ -58,9 +61,8 @@ def _png_chunk(chunk_type, data):
     return struct.pack('>I', len(data)) + chunk_type + data + struct.pack('>I', checksum)
 
 
-def render_demo_plan(wall_xs, wall_ys, accent):
-    """Produce un PNG pequeño y válido con una planta esquemática de 400x400 px."""
-    width = height = 400
+def render_demo_plan(wall_xs, wall_ys, accent, width=400, height=400):
+    """Produce un PNG válido con un esquema simple en el tamaño indicado."""
     background = (250, 250, 246)
     wall = (42, 48, 56)
     raw = bytearray()
@@ -145,6 +147,7 @@ class Command(BaseCommand):
         demo_image_v1 = render_demo_plan((50, 200, 350), (50, 200, 350), (47, 105, 166))
         demo_image_v2 = render_demo_plan((45, 195, 355), (45, 195, 355), (185, 90, 55))
         floor_content_type = ContentType.objects.get_for_model(Floor)
+        campus_content_type = ContentType.objects.get_for_model(Campus)
 
         for campus_index in range(1, 4):
             campus_code = f'DEMO-C{campus_index}'
@@ -152,24 +155,44 @@ class Command(BaseCommand):
                 slug=campus_code.lower(),
                 defaults={
                     'name': f'Campus Demostración {campus_index}',
-                    'geometry': polygon(((0, 0), (0, 1000), (1000, 1000), (1000, 0), (0, 0))),
                 },
             )
             counts['campuses'] += 1
+            campus_plan = self._get_or_create_plan(
+                target=campus, content_type=campus_content_type,
+                image_bytes=demo_image_v1, marker=f'{campus_code}-campus-version-1',
+                status=SpatialPlanStatus.APPROVED, proposal=None,
+            )
+            campus_version, _ = CampusVersion.objects.get_or_create(
+                campus=campus, version_number=1,
+                defaults={
+                    'geometry': polygon(((0, 0), (0, 400), (400, 400), (400, 0), (0, 0))),
+                    'source_plan': campus_plan,
+                },
+            )
+            if campus_version.source_plan_id is None:
+                campus_version.source_plan = campus_plan
+                campus_version.save(update_fields=['source_plan'])
+            if campus.active_version_id is None:
+                campus.active_version = campus_version
+                campus.save(update_fields=['active_version'])
 
             for building_index in range(1, 3):
                 building_code = f'{campus_code}-B{building_index}'
-                x_offset = 70 + (building_index - 1) * 450
+                x_offset = 30 + (building_index - 1) * 190
                 building, _ = Building.objects.update_or_create(
                     code=building_code,
                     defaults={
                         'campus': campus,
                         'name': f'Edificio {building_index}',
-                        'geometry': polygon((
-                            (x_offset, 80), (x_offset, 450),
-                            (x_offset + 370, 450), (x_offset + 370, 80), (x_offset, 80),
-                        )),
                     },
+                )
+                BuildingFootprint.objects.get_or_create(
+                    campus_version=campus_version, building=building,
+                    defaults={'geometry': polygon((
+                        (x_offset, 40), (x_offset, 360),
+                        (x_offset + 160, 360), (x_offset + 160, 40), (x_offset, 40),
+                    ))},
                 )
                 counts['buildings'] += 1
                 rooms_by_floor = []
@@ -181,7 +204,7 @@ class Command(BaseCommand):
                         defaults={'name': f'Planta {level}'},
                     )
                     version1_plan = self._get_or_create_plan(
-                        floor=floor,
+                        target=floor,
                         content_type=floor_content_type,
                         image_bytes=demo_image_v1,
                         marker=f'{building_code}-L{level}-version-1',
@@ -289,6 +312,16 @@ class Command(BaseCommand):
             marker='demo-floor-version-reject',
             proposal=proposal,
         )
+        demo_campus = Campus.objects.get(slug='demo-c1')
+        campus_proposal = self._campus_candidate_proposal(demo_campus)
+        campus_image_v2 = self._render_campus_candidate(campus_proposal)
+        campus_review_plan = self._get_or_create_review_plan(
+            floor=demo_campus,
+            content_type=campus_content_type,
+            image_bytes=campus_image_v2,
+            marker='demo-campus-version-approve-fit',
+            proposal=campus_proposal,
+        )
 
         active_spaces = approve_floor.active_version.spaces
         sample_start = active_spaces.filter(name='Aula A').first()
@@ -321,6 +354,10 @@ class Command(BaseCommand):
             'La repetición del comando conserva la versión activa y crea otra propuesta pendiente '
             'solo si la propuesta de demostración anterior ya fue aprobada/rechazada.'
         )
+        self.stdout.write(
+            f'Campus review: SpatialPlan {campus_review_plan.pk}, Campus {demo_campus.pk}, '
+            f'active version {demo_campus.active_version.version_number} (ID {demo_campus.active_version_id}).'
+        )
         if route:
             self.stdout.write(
                 f'Ruta local de comprobación: {sample_start.name} → {sample_target.name}, '
@@ -330,11 +367,11 @@ class Command(BaseCommand):
             self.stdout.write('Ruta local omitida: la versión activa fue editada y no contiene Aula A y Aula B.')
 
     @staticmethod
-    def _get_or_create_plan(*, floor, content_type, image_bytes, marker, status, proposal):
+    def _get_or_create_plan(*, target, content_type, image_bytes, marker, status, proposal):
         image_hash = hashlib.sha256(image_bytes).hexdigest()
         plan = SpatialPlan.objects.filter(
             content_type=content_type,
-            object_id=floor.pk,
+            object_id=target.pk,
             file_hash=image_hash,
             ai_metadata__demo_key=marker,
             deleted_at__isnull=True,
@@ -343,7 +380,7 @@ class Command(BaseCommand):
             return plan
         return SpatialPlan.objects.create(
             content_type=content_type,
-            object_id=floor.pk,
+            object_id=target.pk,
             image=ContentFile(image_bytes, name=f'{marker}.png'),
             status=status,
             file_hash=image_hash,
@@ -376,4 +413,42 @@ class Command(BaseCommand):
             file_hash=image_hash,
             intermediate_proposal=proposal,
             ai_metadata={'provider_name': 'demo', 'demo_case': marker, 'demo_run': run_number},
+        )
+
+    @staticmethod
+    def _campus_candidate_proposal(campus):
+        boundary_coordinates = list(campus.active_version.geometry[0])
+        boundary = Polygon(boundary_coordinates, srid=0)
+        footprints = []
+        for footprint in campus.active_version.building_footprints.select_related('building'):
+            coordinates = list(footprint.geometry[0])
+            if footprint.building.code.endswith('-B1'):
+                shifted_coordinates = [(x + 8, y + 8) for x, y in coordinates]
+                shifted = Polygon(shifted_coordinates, srid=0)
+                if boundary.covers(shifted):
+                    coordinates = shifted_coordinates
+            footprints.append({
+                'building_id': footprint.building_id,
+                'geometry': {'type': 'Polygon', 'coordinates': [coordinates]},
+            })
+        return {
+            'schema_version': '1.0',
+            'coordinate_space': {'type': 'pixel', 'origin': 'top_left', 'srid': 0},
+            'campus_boundary': {'type': 'Polygon', 'coordinates': [boundary_coordinates]},
+            'building_footprints': footprints,
+        }
+
+    @staticmethod
+    def _render_campus_candidate(proposal):
+        boundary_coordinates = proposal['campus_boundary']['coordinates'][0]
+        width = max(1, math.ceil(max(point[0] for point in boundary_coordinates)))
+        height = max(1, math.ceil(max(point[1] for point in boundary_coordinates)))
+        wall_xs = set()
+        wall_ys = set()
+        for footprint in proposal['building_footprints']:
+            coordinates = footprint['geometry']['coordinates'][0]
+            wall_xs.update((min(point[0] for point in coordinates), max(point[0] for point in coordinates)))
+            wall_ys.update((min(point[1] for point in coordinates), max(point[1] for point in coordinates)))
+        return render_demo_plan(
+            wall_xs, wall_ys, (185, 90, 55), width=width, height=height,
         )

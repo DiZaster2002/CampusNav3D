@@ -6,7 +6,7 @@ from django.urls import reverse
 from django.contrib.gis.geos import Point
 from rest_framework import status
 
-from maps.models import Building, Campus, Floor, FloorVersion, Space, NavigationEdge
+from maps.models import Building, BuildingFootprint, Campus, CampusVersion, Floor, FloorVersion, Space, NavigationEdge
 from .base import AuthenticatedAPITestCase
 from maps.patterns import (
     SpatialEntityFactory,
@@ -96,7 +96,8 @@ class GeoSpatialPipelineTestCase(AuthenticatedAPITestCase):
         self.assertEqual(edge.source_space, aula_magna)
         self.assertEqual(edge.target_space.name, "Laboratorio de I+D")
         self.assertEqual(edge.floor_version_id, floor.active_version_id)
-        self.assertEqual(Campus._meta.get_field('geometry').srid, 0)
+        self.assertEqual(CampusVersion._meta.get_field('geometry').srid, 0)
+        self.assertEqual(BuildingFootprint._meta.get_field('geometry').srid, 0)
         self.assertTrue(campus.geometry.covers(Point(0, 0)))
         self.assertTrue(campus.geometry.covers(Point(200, 200)))
         self.assertEqual(aula_magna.geometry.geom_type, 'Polygon')

@@ -142,3 +142,24 @@ class FloorSpatialProposal(ProposalModel):
             if edge.source_space == edge.target_space:
                 raise ValueError(f'La arista {edge.external_id} debe conectar espacios distintos.')
         return self
+
+
+class CampusBuildingFootprintProposal(ProposalModel):
+    """Huella de un Building existente sobre la imagen del Campus propuesta."""
+    building_id: int = Field(..., gt=0)
+    geometry: PolygonGeometry
+
+
+class CampusSpatialProposal(ProposalModel):
+    """Instantánea completa del límite y las huellas visibles de un Campus."""
+    schema_version: Literal['1.0'] = '1.0'
+    coordinate_space: CoordinateSpace = Field(default_factory=CoordinateSpace)
+    campus_boundary: PolygonGeometry
+    building_footprints: List[CampusBuildingFootprintProposal] = Field(default_factory=list)
+
+    @model_validator(mode='after')
+    def validate_unique_buildings(self):
+        building_ids = [footprint.building_id for footprint in self.building_footprints]
+        if len(building_ids) != len(set(building_ids)):
+            raise ValueError('Cada edificio solo puede tener una huella por versión de campus.')
+        return self
