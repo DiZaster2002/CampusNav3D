@@ -406,7 +406,7 @@ class SpatialPlanRetrieveView(generics.RetrieveAPIView):
 
     def delete(self, request, *args, **kwargs):
         plan = self.get_object()
-        plan.mark_as_deleted(request.user)
+        PlanService.soft_delete_plan(plan.pk, request.user)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
