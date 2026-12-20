@@ -50,7 +50,7 @@ class CampusVersion(models.Model):
     version_number = models.PositiveIntegerField()
     geometry = models.PolygonField(
         srid=0,
-        help_text='LÃ­mite del campus en coordenadas locales de esta versiÃ³n',
+        help_text='Límite del campus en coordenadas locales de esta versión',
     )
     source_plan = models.ForeignKey(
         'maps.SpatialPlan', null=True, blank=True, on_delete=models.PROTECT,
